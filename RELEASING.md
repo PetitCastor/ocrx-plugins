@@ -4,6 +4,13 @@
 the stable and the preview channel; `ItemTrackerPlugin` ships on the preview channel only, as tags like
 `v0.1.0-itemtracker-alpha.1`; `$PreviewOnlyPlugins` in the same script rejects a stable descriptor that
 selects it (see "Promoting a second plugin to stable" below).
+`SignaturePluginPreview` is the Star Citizen 5 preview of SignaturePlugin: `src/SignaturePluginPreview`
+compiles SignaturePlugin's sources with `SIGNATURE_PREVIEW` defined, which gives it its own client name
+and its own `%LOCALAPPDATA%\OCRX` folder. It is preview-only, ships as tags like
+`v3.0.0-signature-alpha.1`, and is listed in `plugins.preview.json` under its own id
+(`signature-plugin-preview`), since the engine drops a preview entry that reuses a stable id. When
+Star Citizen 5 is released, its code ships as the stable `SignaturePlugin` and the preview entry
+leaves `plugins.preview.json` in the same PR.
 `MissionPlugin` and `RefineryPlugin` remain under `src/` as frozen proofs of concept: they are
 outside `OcrxPlugins.slnx`, nothing builds or tests them, and `$AllowedPlugins` in
 `scripts/ReleaseDescriptor.Validate.ps1` rejects any descriptor that selects one. Reviving either

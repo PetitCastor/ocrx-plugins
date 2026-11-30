@@ -5,6 +5,9 @@
        means restoring its test project (see git history) before it ships. -->
   <Folder Name="/src/">
     <Project Path="src/SignaturePlugin/SignaturePlugin.csproj" />
+    <!-- The Star Citizen 5 preview: SignaturePlugin's sources built with SIGNATURE_PREVIEW (TASK-SIG-SC5-00).
+         It has no test project of its own; SignaturePlugin.Tests covers the shared code. -->
+    <Project Path="src/SignaturePluginPreview/SignaturePluginPreview.csproj" />
     <Project Path="src/ItemTrackerPlugin/ItemTrackerPlugin.csproj" />
   </Folder>
   <!-- tools/SignatureOcrSweep is the SignaturePlugin counter-OCR sweep console (TASK-SIG-OCR-00). It is

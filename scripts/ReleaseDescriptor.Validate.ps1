@@ -11,13 +11,19 @@
 # still exist under src/ but are frozen proofs of concept outside OcrxPlugins.slnx — nothing builds or
 # tests them, so they must not be selectable by a release descriptor. Add a name here (and to
 # $shortNames below) only together with its solution and test entries.
-$script:AllowedPlugins = @('SignaturePlugin', 'ItemTrackerPlugin')
+#
+# SignaturePluginPreview is the Star Citizen 5 preview of SignaturePlugin (tasks/TASK-SIG-SC5-00): the same
+# sources built as a separate plugin, covered by SignaturePlugin.Tests.
+$script:AllowedPlugins = @('SignaturePlugin', 'SignaturePluginPreview', 'ItemTrackerPlugin')
 
 # Allow-listed but barred from the stable channel. A stable release becomes GitHub's repo-wide
 # `releases/latest`; one that carries no SignaturePlugin zip would 404 the
 # `releases/latest/download/SignaturePlugin-win-x64.zip` URL SignaturePlugin's update detection reads.
 # A plugin leaves this list only once every plugin has its own update URL (see RELEASING.md).
-$script:PreviewOnlyPlugins = @('ItemTrackerPlugin')
+#
+# SignaturePluginPreview stays here for good: at Star Citizen 5's release its code ships as the stable
+# SignaturePlugin instead, and the preview is retired.
+$script:PreviewOnlyPlugins = @('ItemTrackerPlugin', 'SignaturePluginPreview')
 
 function Get-LatestStableTag {
     # The highest vMAJOR.MINOR.PATCH among $Tags, or $null when there is none. Compared as versions, not
@@ -110,7 +116,7 @@ function Test-ReleaseDescriptorManifest {
     else {
         # A preview tag names the one plugin it ships, so a preview cannot bundle two.
         if ($plugins.Count -ne 1) { throw 'A preview release must select exactly one plugin.' }
-        $shortNames = @{ SignaturePlugin = 'signature'; ItemTrackerPlugin = 'itemtracker' }
+        $shortNames = @{ SignaturePlugin = 'signature'; SignaturePluginPreview = 'signature'; ItemTrackerPlugin = 'itemtracker' }
         $expected = '^v\d+\.\d+\.\d+-' + $shortNames[$plugins[0]] + '-(alpha|beta|rc)\.\d+$'
         if ($Tag -notmatch $expected) { throw "Preview tag '$Tag' must identify the selected plugin and stage." }
     }

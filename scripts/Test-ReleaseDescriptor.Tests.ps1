@@ -142,6 +142,27 @@ Assert-Invalid 'preview selecting two plugins' `
     -Tag 'v0.1.0-itemtracker-alpha.1' `
     -Manifest @{ tag = 'v0.1.0-itemtracker-alpha.1'; channel = 'preview'; notes = 'n'; plugins = @('ItemTrackerPlugin', 'SignaturePlugin') }
 
+# SignaturePluginPreview, the Star Citizen 5 preview, ships under the signature short name and never on
+# the stable channel: at SC 5's release its code ships as SignaturePlugin instead.
+Assert-Valid 'SignaturePluginPreview preview tag' `
+    -Tag 'v3.0.0-signature-alpha.1' `
+    -Manifest @{ tag = 'v3.0.0-signature-alpha.1'; channel = 'preview'; notes = 'n'; plugins = @('SignaturePluginPreview') }
+
+# Both Signature builds share the `signature` short name, so a preview tag alone does not say which one it
+# ships: that is a recorded decision (TASK-SIG-SC5-00 R2), not an oversight. The descriptor's `plugins`
+# list is what picks the build.
+Assert-Valid 'SignaturePlugin preview still allowed under the shared short name' `
+    -Tag 'v3.0.0-signature-alpha.1' `
+    -Manifest @{ tag = 'v3.0.0-signature-alpha.1'; channel = 'preview'; notes = 'n'; plugins = @('SignaturePlugin') }
+
+Assert-Invalid 'SignaturePluginPreview under the itemtracker short name' `
+    -Tag 'v3.0.0-itemtracker-alpha.1' `
+    -Manifest @{ tag = 'v3.0.0-itemtracker-alpha.1'; channel = 'preview'; notes = 'n'; plugins = @('SignaturePluginPreview') }
+
+Assert-Invalid 'SignaturePluginPreview on the stable channel' `
+    -Tag 'v3.0.0' `
+    -Manifest @{ tag = 'v3.0.0'; channel = 'stable'; changes = @('Changed: Reads the Star Citizen 5 badge.'); notes = 'n'; plugins = @('SignaturePluginPreview') }
+
 # The frozen proofs of concept under src/ are outside the solution: nothing builds or tests them, so
 # a descriptor must never be able to ship one. This is the regression guard on $AllowedPlugins.
 Assert-Invalid 'frozen proof-of-concept plugin selected' `

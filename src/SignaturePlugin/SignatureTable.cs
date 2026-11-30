@@ -6,7 +6,7 @@ namespace SignaturePlugin;
 public sealed class SignatureTable
 {
     private const string ConfigDirectoryName = "OCRX";
-    private const string PluginDirectoryName = "SignaturePlugin";
+    private const string PluginDirectoryName = PluginIdentity.DataDirectoryName;
     private const string FileName = "signature-table.json";
     private const string ResourceName = "SignaturePlugin.Resources.signature-table.json";
     private const int MaximumClusterCount = 6;

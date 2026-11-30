@@ -96,7 +96,13 @@ public sealed class SignaturePlugin : IOcrxPlugin
         _roiScale = RoiScales.Normalize(config.RoiScale);
         SetCounter(BuildCounter());
     }
+    // The preview build (src/SignaturePluginPreview) is a separate plugin to the engine: its own catalog
+    // id, and its own client name so that settings edits meant for one never reach the other.
+#if SIGNATURE_PREVIEW
+    public string Name => "SignaturePluginPreview";
+#else
     public string Name => "SignaturePlugin";
+#endif
     public IReadOnlyList<RoiSubscription> Rois => Volatile.Read(ref _rois);
 
     /// <summary>

@@ -125,7 +125,7 @@ jobs:
           BASE_REF: origin/${{ github.base_ref }}
         run: |
           try {
-            $src = @(git diff --no-renames --name-only "$env:BASE_REF...HEAD" -- 'src/SignaturePlugin' 'src/ItemTrackerPlugin')
+            $src = @(git diff --no-renames --name-only "$env:BASE_REF...HEAD" -- 'src/SignaturePlugin' 'src/SignaturePluginPreview' 'src/ItemTrackerPlugin')
             if ($LASTEXITCODE -ne 0) { throw "git diff against $env:BASE_REF failed." }
             $touched = @(git diff --no-renames --diff-filter=AM --name-only "$env:BASE_REF...HEAD" -- '.github/release-manifests/*.json')
             if ($LASTEXITCODE -ne 0) { throw "git diff against $env:BASE_REF failed." }

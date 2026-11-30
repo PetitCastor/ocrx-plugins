@@ -1,0 +1,46 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The Star Citizen 5 preview of SignaturePlugin (tasks/TASK-SIG-SC5-00). It owns no source: it compiles
+       src/SignaturePlugin's files with SIGNATURE_PREVIEW defined, which gives it its own IPlugin.Name and its
+       own %LOCALAPPDATA%\OCRX folder (PluginIdentity). The engine needs it to be a separate plugin: a
+       preview catalog entry that reused the stable id would be dropped, and one that reused the stable
+       client name would receive the stable plugin's settings edits.
+
+       The directory and assembly are named SignaturePluginPreview because release.yml publishes
+       src/<Plugin>/ to <Plugin>.exe and its asset-name rule allows no dots. Keep the package versions in
+       step with SignaturePlugin.csproj. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>SignaturePluginPreview</AssemblyName>
+    <!-- Same namespace as the stable build, so the shared sources compile unchanged. -->
+    <RootNamespace>SignaturePlugin</RootNamespace>
+    <DefineConstants>$(DefineConstants);SIGNATURE_PREVIEW</DefineConstants>
+    <SignatureSource>$(MSBuildThisFileDirectory)..\SignaturePlugin\</SignatureSource>
+    <ApplicationIcon>$(SignatureSource)Assets\icon.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Ocrx.Sdk" Version="2.10.0" />
+    <PackageReference Include="Ocrx.Contracts" Version="2.10.0" />
+    <PackageReference Include="Ocrx.Sdk.Overlay" Version="2.10.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="$(SignatureSource)**\*.cs" Exclude="$(SignatureSource)bin\**;$(SignatureSource)obj\**" Link="%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The shared sources load these by their stable-build resource names, so keep those names. -->
+    <EmbeddedResource Include="$(SignatureSource)config.json" Link="config.json" LogicalName="SignaturePlugin.config.json" />
+    <EmbeddedResource Include="$(SignatureSource)Resources\signature-table.json" Link="Resources\signature-table.json" LogicalName="SignaturePlugin.Resources.signature-table.json" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="$(SignatureSource)settings-spec.json" Link="settings-spec.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(SignatureSource)Assets\Fonts\**\*" Link="Assets\Fonts\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>
