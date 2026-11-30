@@ -162,6 +162,16 @@ foreach ($catalogPath in @('plugins.json', 'plugins.preview.json')) {
             throw "${catalogPath}: entry '$($entry.id)' has clientName '$($entry.clientName)', but no plugin under src/ declares that exact IPlugin.Name."
         }
 
+        # release.yml publishes each plugin as <IPlugin.Name>-win-x64.zip, so an entry's download must be that
+        # file. Two plugins share a preview tag short name (SignaturePlugin and SignaturePluginPreview both use
+        # `signature`), so a tag alone cannot say which zip a release carries; this catches an entry that
+        # points at the other plugin's zip before any user installs it.
+        $expectedAsset = "$($entry.clientName)-win-x64.zip"
+        $asset = ([uri]$entry.downloadUrl).Segments[-1]
+        if ($asset -cne $expectedAsset) {
+            throw "${catalogPath}: entry '$($entry.id)' downloads '$asset', but clientName '$($entry.clientName)' is published as '$expectedAsset'."
+        }
+
         if ($null -ne $entry.game -and -not $gameIds.Contains($entry.game)) {
             throw "${catalogPath}: entry '$($entry.id)' names game '$($entry.game)', which does not exist in games.json."
         }
