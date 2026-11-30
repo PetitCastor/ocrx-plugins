@@ -29,9 +29,10 @@ A few things worth knowing:
   default scan rate). As a backstop it also clears about 5 seconds after the last real match, so a stale
   value never stays on screen.
 - **It follows the badge.** The number moves across the screen as your ship turns, and the overlay
-  keeps reading it. A badge that first appears far from its usual spot, or that comes back more than
-  about 3 seconds after being lost somewhere else, is only picked up again once it is read near the
-  usual spot.
+  keeps reading it. When the number disappears the plugin looks for it for about 3 seconds in an area of
+  roughly 330x200 pixels (at 2560x1440) around where it was. A badge that first appears far from its usual
+  spot, or that jumps outside that area or comes back after those 3 seconds, is missed until it is read near
+  the usual spot again.
 - **Everything stays on your machine.** Nothing is sent anywhere.
 
 ## Settings

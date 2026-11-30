@@ -70,7 +70,7 @@ public sealed class SignaturePlugin : IOcrxPlugin
     private string? _lastObservation;
 
     // The live ROI set: the calibrated counter zoomed for the current Star Citizen FOV, moved onto
-    // the badge by the tracker when there is one, plus the tracker's search tiles. Swapped whole,
+    // the badge by the tracker when there is one (the tracker's probe while a number is lost). Swapped whole,
     // never mutated, because the host reads Rois on every connect. _pushedRois is the set the engine
     // is known to hold; whenever the two differ, the next tick pushes again.
     private IReadOnlyList<RoiSubscription> _rois = SignaturePluginRois.All;
@@ -116,7 +116,7 @@ public sealed class SignaturePlugin : IOcrxPlugin
     /// <summary>
     /// Follows the badge across the screen with the counter ROI itself: a Detailed ROI whose every read says where
     /// the number is, moved only when the number is about to leave it, and — while a number that was being read has
-    /// gone — one search tile now and then (see <see cref="BadgeTracker"/>). Null (unit tests) keeps the counter where
+    /// gone — enlarged into a probe (see <see cref="BadgeTracker"/>). Null (unit tests) keeps the counter where
     /// the FOV puts it. Like the FOV, tracking is off while the engine replays recorded frames: replay parity is
     /// measured at the calibrated rect.
     /// </summary>
@@ -191,31 +191,22 @@ public sealed class SignaturePlugin : IOcrxPlugin
         RecordTick(ctx, scannedIn, started);
     }
 
-    /// <summary>Feeds the performance summary: the OCR area this tick carried (the counter, and a search tile
-    /// when there was one) and how long this handler took.</summary>
+    /// <summary>Feeds the performance summary: the OCR area this tick carried (the counter's, whatever size it
+    /// was), whether that was the probe, and how long this handler took.</summary>
     private void RecordTick(TickContext ctx, TrackingState scannedIn, long started)
     {
-        // The tracker already holds this tick's results when it ran on it; replay reads them again.
-        OcrRegionResult? counter, searched;
-        if (_tracker is not null && !ctx.Services.Engine.ReplayMode)
-            (counter, searched) = (_tracker.LastCounterRead, _tracker.LastTileRead);
+        // The tracker already holds this tick's result when it ran on it; replay reads it again.
+        var tracked = _tracker is not null && !ctx.Services.Engine.ReplayMode;
+        OcrRegionResult? counter;
+        if (tracked)
+            counter = _tracker!.LastCounterRead;
         else
-        {
             ctx.Tick.TryGetOcr(Counter.Id, out counter);
-            ctx.Tick.TryGetOcr(BadgeTracker.TileId, out searched);
-        }
 
-        double area = 0;
-        var tile = false;
-        if (counter is not null)
-            area += counter.CropWidth * counter.CropHeight;
-        if (searched is not null)
-        {
-            area += searched.CropWidth * searched.CropHeight;
-            tile = true;
-        }
+        double area = counter is null ? 0 : counter.CropWidth * counter.CropHeight;
+        var probe = tracked && _tracker!.LastReadWasProbe;
 
-        Stats.Tick(scannedIn, area, tile, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+        Stats.Tick(scannedIn, area, probe, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
         if (Stats.TakeSummary() is { } line)
             ctx.Services.LogVerbose(line);
     }
@@ -254,8 +245,8 @@ public sealed class SignaturePlugin : IOcrxPlugin
 
     /// <summary>
     /// Keeps the ROI set right and pushes it whenever the engine is not known to hold it: moves the
-    /// counter when the user changed Star Citizen's FOV since the last check, feeds the tick's OCR search
-    /// tiles to the tracker (<paramref name="tick"/> is null at connect, when there are none yet), and
+    /// counter when the user changed Star Citizen's FOV since the last check, feeds the tick's OCR
+    /// result to the tracker (<paramref name="tick"/> is null at connect, when there is none yet), and
     /// pushes <see cref="Rois"/>. Runs on the tick loop (and at connect), so it never races itself;
     /// <see cref="Rois"/> is swapped before the engine is told, so a reconnect in between still
     /// subscribes the moved set. A failed push is retried on the next tick instead of being forgotten

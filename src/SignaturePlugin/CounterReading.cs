@@ -13,6 +13,9 @@ namespace SignaturePlugin;
 /// <param name="Raw">What OCR returned, trimmed, for diagnostics.</param>
 internal sealed record CounterReading(string Text, NumberBox? Box, CounterCut Cut, string Raw)
 {
+    /// <summary>What a probe read counts as: it says where the number may be, never what it is.</summary>
+    public static readonly CounterReading Unread = new("", null, CounterCut.None, "");
+
     public bool IsCut => Cut != CounterCut.None;
 
     /// <summary>A whole number was read: there is text to observe, and a box to follow.</summary>

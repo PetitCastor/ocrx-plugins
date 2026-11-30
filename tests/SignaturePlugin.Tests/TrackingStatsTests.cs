@@ -21,14 +21,14 @@ public class TrackingStatsTests
     }
 
     [Fact]
-    public void A_window_reports_ticks_state_split_ocr_area_per_state_tiles_pushes_and_handler_time()
+    public void A_window_reports_ticks_state_split_ocr_area_per_state_probe_ticks_pushes_and_handler_time()
     {
         var stats = Stats();
         for (var i = 0; i < 6; i++)
             stats.Tick(TrackingState.Idle, TrackingStats.BaselineArea, false, 1.0);
         for (var i = 0; i < 3; i++)
             stats.Tick(TrackingState.Tracking, 1.5 * TrackingStats.BaselineArea, false, 2.0);
-        stats.Tick(TrackingState.Lost, 4.6 * TrackingStats.BaselineArea, true, 5.0);
+        stats.Tick(TrackingState.Lost, 2.4 * TrackingStats.BaselineArea, true, 5.0);
         stats.Push();
         stats.Push();
         _now = TrackingStats.Interval;
@@ -38,8 +38,8 @@ public class TrackingStatsTests
         Assert.NotNull(line);
         Assert.Contains("ticks=10", line);
         Assert.Contains("state idle/tracking/lost=60/30/10%", line);
-        Assert.Contains("idle=1.00x tracking=1.50x lost=4.60x", line);
-        Assert.Contains("search-tiles=1", line);
+        Assert.Contains("idle=1.00x tracking=1.50x lost=2.40x", line);
+        Assert.Contains("probe-ticks=1", line);
         Assert.Contains("pushes=2", line);
         Assert.Contains("handler avg=1.70ms max=5.0ms", line);
         Assert.Contains("110880 px", line);

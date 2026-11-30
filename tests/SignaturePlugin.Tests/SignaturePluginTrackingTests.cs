@@ -141,7 +141,7 @@ public sealed class SignaturePluginTrackingTests : IDisposable
     }
 
     /// <summary>
-    /// Pushes — a lost number's search tile coming and going, the counter returning — must not reset the absence
+    /// Pushes — a lost number's probe coming and going, the counter returning — must not reset the absence
     /// streaks: only a FOV change moves the crop onto the same badge. A badge that has really gone clears after
     /// the usual run of blank reads whatever the tracker pushes meanwhile.
     /// </summary>
@@ -160,7 +160,7 @@ public sealed class SignaturePluginTrackingTests : IDisposable
         for (var i = 0; i < SignatureAbsenceDebouncer.ConfirmTicks; i++)
             await Tick(plugin, services);
 
-        Assert.NotEmpty(services.UpdatedRois); // the search tile went out and came back during those ticks
+        Assert.NotEmpty(services.UpdatedRois); // the probe went out during those ticks
         Assert.Single(services.Cleared);
     }
 
@@ -249,6 +249,40 @@ public sealed class SignaturePluginTrackingTests : IDisposable
         Assert.Contains(services.VerboseLogs, l => l.Contains("full frame dumped to signature-frame.png"));
     }
 
+    /// <summary>
+    /// A probe read says where the number is and nothing else: the number it finds is not emitted, whatever it says.
+    /// Only the counter's own read of the place, at its own scale, is.
+    /// </summary>
+    [Fact]
+    public async Task A_number_the_probe_finds_is_not_emitted_until_the_counter_reads_it()
+    {
+        var plugin = Plugin();
+        var services = new FakePluginServices();
+        await plugin.OnConnectedAsync(services, default);
+        _scene.Add("3,600", Calibrated);
+        for (var i = 0; i < 3; i++)
+            await Tick(plugin, services);
+        Assert.Single(services.Emitted);
+
+        _scene.Remove(_ => true);
+        for (var i = 0; i < BadgeTracker.LostAfterMisses + 1; i++)
+            await Tick(plugin, services);
+        Assert.Equal(BadgeTracker.ProbeScale, plugin.Rois[0].Scale);
+
+        // A different number turns up inside the probe (a new target): the probe reads it, and that is only a place.
+        _scene.Add("17,200", Number(1200, 420, 56));
+        var emitted = services.Emitted.Count;
+        await Tick(plugin, services);
+        Assert.Equal(emitted, services.Emitted.Count);
+        Assert.DoesNotContain(services.VerboseLogs, l => l.Contains("raw='17,200'")); // not even fed to the consensus
+        Assert.NotEqual(BadgeTracker.ProbeScale, plugin.Rois[0].Scale); // the counter is on it, at its own scale
+
+        // The counter's own read of it is.
+        await Tick(plugin, services);
+        Assert.Equal(emitted + 1, services.Emitted.Count);
+        Assert.Contains("\"signature\":17200", services.Emitted[^1].RawText);
+    }
+
     /// <summary>One line per five seconds, never one per tick — and it carries what the live run is judged by.</summary>
     [Fact]
     public async Task The_performance_summary_is_one_line_per_window_and_never_per_tick()
@@ -272,7 +306,7 @@ public sealed class SignaturePluginTrackingTests : IDisposable
         var line = Assert.Single(services.VerboseLogs, l => l.StartsWith("signature perf"));
         Assert.Contains("ticks=51", line);
         Assert.Contains("state idle/tracking/lost=2/98/0%", line);
-        Assert.Contains("search-tiles=0", line);
+        Assert.Contains("probe-ticks=0", line);
         Assert.Contains("pushes=0", line);
         Assert.Contains("handler avg=", line);
     }

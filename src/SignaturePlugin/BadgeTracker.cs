@@ -18,7 +18,7 @@ namespace SignaturePlugin;
 /// Costs, because this runs in the engine's scan loop on a game machine, are the design:
 /// </para>
 /// <list type="bullet">
-/// <item><b>Idle</b> (nothing read): the calibrated counter, no tiles, no pushes — exactly the plugin
+/// <item><b>Idle</b> (nothing read): the calibrated counter, no probe, no pushes — exactly the plugin
 /// before tracking existed.</item>
 /// <item><b>Tracking</b>: the same single ROI, still read at scale 6; it is moved only when the number is
 /// about to leave the safe zone inside it. A push is not free (the engine re-publishes the ROI set to
@@ -26,18 +26,22 @@ namespace SignaturePlugin;
 /// of motion and left alone until used up: nothing while the number stands still, and at the measured
 /// 10 px a tick a push about every <see cref="HoldTicks"/> ticks. Margins only ever grow past the
 /// calibrated ones — a tight crop misreads 4 as 8 — never shrink below them.</item>
-/// <item><b>Lost</b> (the number read within the last <see cref="LostTimeout"/> and not now): one small
-/// <c>Detailed</c> tile, <see cref="TileFrameWidth"/>x<see cref="TileFrameHeight"/> at scale
-/// <see cref="TileScale"/>, every <see cref="SearchEveryTicks"/> ticks, centred where the number should
-/// be by dead reckoning. Then it gives up: the counter returns to the calibrated rect, once.</item>
+/// <item><b>Lost</b> (the number read within the last <see cref="LostTimeout"/> and not now): the counter ROI
+/// itself becomes a probe — one push to a <see cref="ProbeWidth"/>x<see cref="ProbeHeight"/> rect at scale
+/// <see cref="ProbeScale"/>, centred where the number should be by dead reckoning — and stays that way until
+/// the number is found (one push back to the normal rect, centred on it) or the timeout ends the search (one
+/// push back to the calibrated rect). There is never a second ROI: a loss costs two or three pushes, not one
+/// pair for every search.</item>
 /// </list>
-/// There is no whole-screen search: tiling the screen with OCR tiles on every tick was measured at 25-55 ms of
-/// OCR per tick and a push almost every tick, so a badge that appears far from the calibrated spot is not found
-/// by this plugin, and one that leaves the rect is chased only briefly.
+/// There is no whole-screen search: sweeping the screen with OCR tiles on every tick was measured at 25-55 ms of
+/// OCR per tick and a push almost every tick, so a badge that appears far from the calibrated spot, or leaves
+/// the probe, is not found by this plugin.
 /// <para>
-/// Verification: a place a search tile found is a word OCR liked the look of, and a decoy can look the
-/// same. If the counter, moved there, does not read a number within <see cref="RejectAfterBlankTicks"/>
-/// ticks the place is discarded and ignored for a while (doubling each time it comes back).
+/// A probe read only says where: at scale <see cref="ProbeScale"/> it can misread a digit and its boxes wobble
+/// by several pixels, so it is never taken for the signature. The place it names is verified: a word OCR liked the
+/// look of can be a decoy. If the counter, moved there at its normal scale, does not read a number within
+/// <see cref="RejectAfterBlankTicks"/> ticks the place is discarded and ignored for a while (doubling each time it
+/// comes back).
 /// </para>
 /// <para>
 /// Not thread-safe: driven from the tick loop only (see <c>SignaturePlugin.FollowAsync</c>).
@@ -45,23 +49,26 @@ namespace SignaturePlugin;
 /// </remarks>
 internal sealed class BadgeTracker
 {
-    /// <summary>Search tile size in frame pixels, read at <see cref="TileScale"/>: about 12 ms (400x250 at 2x
-    /// found a number that was plainly on screen at 28-30 of 35 positions on the four cockpit frames). Big
-    /// enough to catch a 150 px flick of the camera, small enough to be one read every few ticks.</summary>
-    public const int TileFrameWidth = 400, TileFrameHeight = 250;
+    /// <summary>The probe's size in reference pixels, and the scale it is read at. A 400x250 crop at 2x (about
+    /// 12 ms) found a number that was plainly on screen at 28-30 of 35 positions; 330x200 at 2x is 2.4x the
+    /// calibrated counter's OCR area, paid on every tick of a loss.</summary>
+    public const int ProbeWidth = 330, ProbeHeight = 200;
 
-    public const double TileScale = 2.0;
+    public const double ProbeScale = 2.0;
 
-    /// <summary>Ticks without a read before the number counts as lost and searching starts.</summary>
+    /// <summary>Margin added either side (reference px) of the place the probe found when the counter is put there:
+    /// a box read at scale 2 wobbles by up to 9 px, and a counter placed as tightly as for a scale-6 box would cut
+    /// the number. Only sideways: <see cref="Place"/> places vertically by the box's centre, whose wobble the
+    /// vertical margins absorb.</summary>
+    public const int ProbeSlack = 10;
+
+    /// <summary>Ticks without a read before the number counts as lost and the probe starts.</summary>
     public const int LostAfterMisses = 4;
-
-    /// <summary>While lost, one search tile this often.</summary>
-    public const int SearchEveryTicks = 5;
 
     /// <summary>How long after its last read a lost number is looked for before the counter goes back.</summary>
     public static readonly TimeSpan LostTimeout = TimeSpan.FromSeconds(3);
 
-    /// <summary>Ticks a place found by a search tile gets to produce a read before it is called a decoy.</summary>
+    /// <summary>Ticks a place found by the probe gets to produce a read before it is called a decoy.</summary>
     public const int RejectAfterBlankTicks = 6;
 
     /// <summary>Ticks a rejected place is ignored the first time; doubles on each repeat up to <see cref="MaxRejectTicks"/>.</summary>
@@ -70,7 +77,7 @@ internal sealed class BadgeTracker
     /// <summary>A candidate this close to a rejected place (reference px) is the same decoy.</summary>
     public const int RejectRadius = 60;
 
-    /// <summary>A search-tile candidate this near an interior tile edge (frame px) may be cut by it.</summary>
+    /// <summary>A probe candidate this near an interior edge of the probe (frame px) may be cut by it.</summary>
     public const int EdgeMarginPx = 8;
 
     /// <summary>
@@ -86,6 +93,13 @@ internal sealed class BadgeTracker
     /// (<see cref="CounterReader"/> takes the number word alone); OCR time for a 120x44 rect (1.7x the area) is the same
     /// as for 70x44 within noise (about 4-8 ms), and rises only past ~2x.</summary>
     public const int MaxExtraX = 60, MaxExtraY = 30;
+
+    /// <summary>Reference px added either side of a placed number, so a signature that grows or shrinks by a digit
+    /// (a glyph is about 10 px) still fits the rect it was placed in and costs no push. Measured 2026-11-02 on the
+    /// four cockpit captures and the 2,000 counter crops: the badge is a pill hugging the pin icon and the number,
+    /// centred on screen centre (x≈1281) for "2,000" and "17,200" alike, so it grows both ways — suggestive, not
+    /// proven: no capture has one target at two widths.</summary>
+    public const int WidthReserve = 12;
 
     /// <summary>Cap on the placed rect's area against the calibrated one, so a fast, diagonal move cannot
     /// make the counter a large crop.</summary>
@@ -114,25 +128,22 @@ internal sealed class BadgeTracker
     /// <summary>Two reads further apart than this (reference px) are two places, not one moving badge.</summary>
     private const int JumpPx = 120;
 
-    /// <summary>Id of the search tile. Never reused for the counter, whose id "counter" is what in-flight ticks match.</summary>
-    public static readonly RoiId TileId = "badge-tile";
-
     private readonly Func<double, bool>? _isKnown;
     private RoiSubscription _counter;
     private double _zoom = 1.0;
     private int _frameWidth = RoiScaler.ReferenceWidth, _frameHeight = RoiScaler.ReferenceHeight;
     private ReferenceFit _fit = ReferenceFit.For(RoiScaler.ReferenceWidth, RoiScaler.ReferenceHeight);
-    private int _tileWidth, _tileHeight;
     private int _lostTimeoutTicks = 30;
 
     private NumberBox? _box;          // reference space; null = idle, use the calibrated spot
     private RoiRect? _placed;         // reference space; null = the calibrated rect is what the engine holds
+    private RoiRect _probeRect;       // reference space; what the counter ROI is while probing
+    private bool _probing;            // the counter ROI is the probe: the number is lost and being looked for
     private double _vx, _vy;          // reference px per tick
     private double _lastDx, _lastDy;  // the previous read's displacement, past the wobble band
     private int _missed;              // ticks since the number was last seen
     private bool _confirmed;          // the counter itself has read the number here
-    private int _blank;               // ticks since a search tile found this place without the counter reading it
-    private bool _searchNext;         // the next set carries the search tile
+    private int _blank;               // ticks since the probe found this place without the counter reading it
     private bool _failureReported;
     private int _tick;
     private bool _cutReported;
@@ -147,10 +158,9 @@ internal sealed class BadgeTracker
     {
         _counter = counter;
         _isKnown = isKnown;
-        SizeTile();
     }
 
-    public TrackingState State => _box is null ? TrackingState.Idle : _missed >= LostAfterMisses ? TrackingState.Lost : TrackingState.Tracking;
+    public TrackingState State => _box is null ? TrackingState.Idle : _probing ? TrackingState.Lost : TrackingState.Tracking;
 
     /// <summary>Where the number was last seen (the word box, reference pixels); null while idle.</summary>
     public NumberBox? LastSeen => _box;
@@ -162,14 +172,14 @@ internal sealed class BadgeTracker
     /// observe, whether an edge of the rect cut it, and where the number is. Null before the first such tick.</summary>
     public CounterReading? LastReading { get; private set; }
 
-    /// <summary>The counter's Detailed result of the last tick that carried it, and the search tile's, so the
-    /// plugin need not materialise them again: null when the tick had none.</summary>
+    /// <summary>The counter's Detailed result of the last tick that carried it, so the plugin need not
+    /// materialise it again: null when the tick had none.</summary>
     public OcrRegionResult? LastCounterRead { get; private set; }
 
-    public OcrRegionResult? LastTileRead { get; private set; }
+    /// <summary>The last read was the probe's: it says where the number is, and is never the signature.</summary>
+    public bool LastReadWasProbe { get; private set; }
 
-    /// <summary>The captured frame's size and the engine's scan interval. The tile is sized in frame pixels,
-    /// so a new size resizes it; the interval turns <see cref="LostTimeout"/> into ticks — but never fewer than
+    /// <summary>The captured frame's size and the engine's scan interval. The interval turns <see cref="LostTimeout"/> into ticks — but never fewer than
     /// <see cref="LostAfterMisses"/> + 1, so at an interval of 750 ms or more the search gives up after that many
     /// ticks (3.75 s at 750 ms, 5 s at 1 s) rather than before it has begun.</summary>
     public void Frame(int width, int height, TimeSpan? scanInterval = null)
@@ -183,16 +193,19 @@ internal sealed class BadgeTracker
         _frameWidth = width;
         _frameHeight = height;
         _fit = ReferenceFit.For(width, height);
-        SizeTile();
     }
 
     /// <summary>
     /// The counter rect and FOV zoom factor now in force (<see cref="StarCitizenFovZoom"/>). The remembered
     /// number zooms with them — about screen centre, by the ratio of the two factors — and the counter is
-    /// placed again, so a FOV change moves the search with the badge instead of leaving it behind.
+    /// placed again, so a FOV change moves the counter with the badge instead of leaving it behind.
     /// </summary>
     public void Zoom(RoiSubscription zoomedCounter, double factor)
     {
+        // A probe is centred for the old zoom; the number is not worth chasing across a FOV change.
+        if (_probing)
+            Forget();
+
         if (_box is { } box && factor != _zoom && _zoom > 0)
         {
             var ratio = factor / _zoom;
@@ -211,27 +224,22 @@ internal sealed class BadgeTracker
             _placed = Place(_box.Value);
     }
 
-    /// <summary>The ROI set to hold: the counter first (<c>SignaturePlugin.Counter</c> reads index 0), and, on
-    /// the one tick in <see cref="SearchEveryTicks"/> that a lost number is searched for, the search tile.</summary>
+    /// <summary>The ROI set to hold: the counter alone — the probe while the number is lost, else on the number
+    /// (<c>SignaturePlugin.Counter</c> reads index 0).</summary>
     public IReadOnlyList<RoiSubscription> CurrentSet()
-    {
-        var counter = _placed is { } placed ? _counter with { Rect = placed } : _counter;
-        if (!_searchNext || _box is null)
-            return [counter];
-
-        var (cx, cy) = DeadReckoned(_box.Value);
-        return [counter, new RoiSubscription(TileId, TileAt(cx, cy), TileScale, RoiKind.Detailed)];
-    }
+        => _probing ? [_counter with { Rect = _probeRect, Scale = ProbeScale }]
+            : [_placed is { } placed ? _counter with { Rect = placed } : _counter];
 
     /// <summary>
     /// Updates what is known from this tick: the counter's own read first — which is also the position — and,
-    /// when a search tile was part of the set, what it found. Whichever the tick carries is used; each result
-    /// carries its own frame rect, so a tick still in flight from before the last push is as good as a fresh one.
+    /// while the counter is the probe, what it found. The result carries its own frame rect and scale, and that,
+    /// not the state, says which kind of read it is: a tick still in flight from before the last push is as good
+    /// as a fresh one, and must not be taken for the other kind.
     /// </summary>
     public void Observe(TickData tick, IPluginServices services)
     {
         LastCounterRead = null;
-        LastTileRead = null;
+        LastReadWasProbe = false;
         if (!tick.TryGetOcr(_counter.Id, out var counterRead))
         {
             if (tick.Status(_counter.Id) == RoiStatus.Failed)
@@ -241,14 +249,17 @@ internal sealed class BadgeTracker
 
         _failureReported = false;
         _tick++;
-        _searchNext = false;
         LastCounterRead = counterRead;
-        if (tick.Status(TileId) != RoiStatus.NotSubscribed)
+
+        if (counterRead.RoiWidth >= ProbeWidth * _fit.Scale * 0.9)
         {
-            if (tick.TryGetOcr(TileId, out var tileRead))
-                LastTileRead = tileRead;
-            else
-                ReportFailure(tick.ErrorMessage(TileId) ?? "its OCR payload could not be read.", TileId, services);
+            // Never a reading, whatever it says: only where. One that arrives after the number was found or given
+            // up on is neither.
+            LastReadWasProbe = true;
+            LastReading = CounterReading.Unread;
+            if (_probing)
+                Probe(counterRead, services);
+            return;
         }
 
         var reading = CounterReader.Read(counterRead, _isKnown, _fit.Scale * _zoom, FollowedFrameBox());
@@ -266,28 +277,24 @@ internal sealed class BadgeTracker
             return;
         }
 
-        if (_box is null)
-            return;
-
-        if (TileHit() is { } found)
-        {
-            // The same place again while the counter still cannot read it is not new evidence: it keeps counting
-            // towards the rejection instead of starting over.
-            if (!_confirmed && Math.Abs(found.CentreX - _box.Value.CentreX) <= RejectRadius && Math.Abs(found.CentreY - _box.Value.CentreY) <= RejectRadius)
-                NotRead(services);
-            else
-                Relock(found, services);
-            return;
-        }
-
-        NotRead(services);
+        if (_box is not null)
+            NotRead(services);
     }
 
-    /// <summary>The place a search tile found, if any: the candidate nearest where the number should be, clear of
-    /// tile edges and of places already rejected.</summary>
-    private NumberBox? TileHit()
+    /// <summary>A probe read: where it found the number, if it did, is a place to verify; else another tick lost.</summary>
+    private void Probe(OcrRegionResult read, IPluginServices services)
     {
-        if (LastTileRead is not { } ocr || _box is not { } followed)
+        if (ProbeHit(read) is { } found)
+            Verify(found, services);
+        else
+            NotRead(services);
+    }
+
+    /// <summary>The place a probe read found, if any: the candidate nearest where the number should be, clear of
+    /// the probe's edges and of places already rejected.</summary>
+    private NumberBox? ProbeHit(OcrRegionResult ocr)
+    {
+        if (_box is not { } followed)
             return null;
 
         var (ax, ay) = DeadReckoned(followed);
@@ -295,7 +302,7 @@ internal sealed class BadgeTracker
         var bestScore = double.MaxValue;
         foreach (var candidate in SignatureCandidates.Find(ocr, _isKnown))
         {
-            if (CutByTileEdge(candidate))
+            if (CutByProbeEdge(candidate))
                 continue;
 
             var box = ToReference(candidate.Box);
@@ -321,7 +328,7 @@ internal sealed class BadgeTracker
 
         _confirmed = true;
         _blank = 0;
-        _searchNext = false;
+        _probing = false;
         _cutReported = false;
         _cutRun = 0;
 
@@ -373,18 +380,19 @@ internal sealed class BadgeTracker
         return continues ? Math.Clamp(0.5 * velocity + 0.5 * d, -MaxLead, MaxLead) : 0.5 * velocity;
     }
 
-    /// <summary>A search tile found a place the number may be: the counter goes there, and has
-    /// <see cref="RejectAfterBlankTicks"/> ticks to read it.</summary>
-    private void Relock(NumberBox found, IPluginServices services)
+    /// <summary>The probe found a place the number may be: the counter goes there, at its normal scale, and has
+    /// <see cref="RejectAfterBlankTicks"/> ticks to read it. The ticks already missed stay counted, so the search's
+    /// timeout still runs.</summary>
+    private void Verify(NumberBox found, IPluginServices services)
     {
         _box = found;
         _vx = _vy = 0;
-        _missed = 0;
         _confirmed = false;
         _blank = 0;
+        _probing = false;
         _placed = null;
-        _placed = Place(found);
-        services.LogVerbose($"signature badge candidate at ({found.X},{found.Y}) {found.Width}x{found.Height} found by search");
+        _placed = Place(found with { X = found.X - ProbeSlack, Width = found.Width + 2 * ProbeSlack });
+        services.LogVerbose($"signature badge candidate at ({found.X},{found.Y}) {found.Width}x{found.Height} found by probe");
     }
 
     private void NotRead(IPluginServices services)
@@ -407,13 +415,26 @@ internal sealed class BadgeTracker
         }
 
         if (_missed == LostAfterMisses && _box is { } last)
-            services.LogVerbose($"signature badge lost near ({last.X},{last.Y}) — searching for it");
+        {
+            services.LogVerbose($"signature badge lost near ({last.X},{last.Y}) — probing for it");
+            StartProbe(last);
+        }
+    }
 
-        // Dead reckoning: if the number would by now have left the counter, follow it.
-        EnsurePlaced();
-
-        if (_missed >= LostAfterMisses && (_missed - LostAfterMisses) % SearchEveryTicks == 0)
-            _searchNext = true;
+    /// <summary>The counter becomes the probe, centred where the number should be by dead reckoning, and
+    /// moved if need be to take in the place it was last seen.</summary>
+    private void StartProbe(NumberBox last)
+    {
+        var (cx, cy) = DeadReckoned(last);
+        var width = Math.Min(ProbeWidth, RoiScaler.ReferenceWidth);
+        var height = Math.Min(ProbeHeight, RoiScaler.ReferenceHeight);
+        var x = Math.Max(Math.Min(cx - width / 2.0, last.X), last.Right - width);
+        var y = Math.Max(Math.Min(cy - height / 2.0, last.Y), last.Bottom - height);
+        _probeRect = new RoiRect(
+            (uint)Math.Round(Math.Clamp(x, 0, RoiScaler.ReferenceWidth - width)),
+            (uint)Math.Round(Math.Clamp(y, 0, RoiScaler.ReferenceHeight - height)),
+            (uint)width, (uint)height);
+        _probing = true;
     }
 
     private void Reject(IPluginServices services)
@@ -433,7 +454,7 @@ internal sealed class BadgeTracker
         Forget();
     }
 
-    /// <summary>Back to idle: the counter returns to the calibrated rect, nothing is searched.</summary>
+    /// <summary>Back to idle: the counter returns to the calibrated rect, nothing is probed.</summary>
     private void Forget()
     {
         _box = null;
@@ -442,13 +463,13 @@ internal sealed class BadgeTracker
         _missed = 0;
         _confirmed = false;
         _blank = 0;
-        _searchNext = false;
+        _probing = false;
     }
 
     private bool IsRejected(NumberBox box)
         => _rejected.Any(r => r.Expires > _tick && Math.Abs(r.X - box.CentreX) <= RejectRadius && Math.Abs(r.Y - box.CentreY) <= RejectRadius);
 
-    private bool CutByTileEdge(SignatureCandidate c)
+    private bool CutByProbeEdge(SignatureCandidate c)
     {
         var (b, t) = (c.Box, c.Tile);
         return (t.X > 0 && b.X - t.X < EdgeMarginPx)
@@ -458,7 +479,7 @@ internal sealed class BadgeTracker
     }
 
     /// <summary>The number being followed, in frame pixels, for comparing a new read with: null until the counter
-    /// itself has read it (a place a search tile found is not yet that).</summary>
+    /// itself has read it (a place the probe found is not yet that).</summary>
     private NumberBox? FollowedFrameBox() => _box is { } b && _confirmed
         ? new NumberBox(
             (int)Math.Round(_fit.ToFrameX(b.X)), (int)Math.Round(_fit.ToFrameY(b.Y)),
@@ -501,6 +522,7 @@ internal sealed class BadgeTracker
 
         _box = widened;
         _missed = 0;
+        _probing = false;
         EnsurePlaced();
 
         if (!_cutReported)
@@ -544,8 +566,9 @@ internal sealed class BadgeTracker
 
     /// <summary>
     /// The counter rect for a number at <paramref name="box"/> moving at the current velocity: the calibrated
-    /// margins (plus a little slack) around it, widened in the direction of motion by <see cref="HoldTicks"/>
-    /// ticks of travel, and never smaller than the calibrated rect.
+    /// margins (plus a little slack, and <see cref="WidthReserve"/> either side for a number that changes width)
+    /// around it, widened in the direction of motion by <see cref="HoldTicks"/> ticks of travel, and never smaller
+    /// than the calibrated rect.
     /// </summary>
     private RoiRect Place(NumberBox box)
     {
@@ -560,18 +583,19 @@ internal sealed class BadgeTracker
         double exU = Math.Clamp(-vy * HoldTicks, 0, MaxExtraY * z), exD = Math.Clamp(vy * HoldTicks, 0, MaxExtraY * z);
 
         // Keep the area within MaxAreaFactor of the calibrated rect by giving back headroom, not margin.
+        var reserve = Math.Round(WidthReserve * z);
         var budget = MaxAreaFactor * calibrated.Width * calibrated.Height;
         for (var i = 0; i < 20; i++)
         {
-            var w = box.Width + left + right + 2 * SlackX + exL + exR;
+            var w = box.Width + left + right + 2 * (SlackX + reserve) + exL + exR;
             var h = above + below + 2 * SlackY + exU + exD;
             if (w * h <= budget || (exL + exR + exU + exD) < 1)
                 break;
             exL *= 0.85; exR *= 0.85; exU *= 0.85; exD *= 0.85;
         }
 
-        var x = box.X - left - SlackX - exL;
-        var width = Math.Max(calibrated.Width, box.Width + left + right + 2 * SlackX + exL + exR);
+        var x = box.X - left - SlackX - reserve - exL;
+        var width = Math.Max(calibrated.Width, box.Width + left + right + 2 * (SlackX + reserve) + exL + exR);
         var y = box.CentreY - above - SlackY - exU;
         var height = Math.Max(calibrated.Height, above + below + 2 * SlackY + exU + exD);
 
@@ -611,15 +635,4 @@ internal sealed class BadgeTracker
         (int)Math.Round(_fit.ToReferenceY(frame.Y)),
         (int)Math.Round(frame.Width / _fit.Scale),
         (int)Math.Round(frame.Height / _fit.Scale));
-
-    private void SizeTile()
-    {
-        _tileWidth = Math.Min(RoiScaler.ReferenceWidth, (int)Math.Floor(TileFrameWidth / _fit.Scale));
-        _tileHeight = Math.Min(RoiScaler.ReferenceHeight, (int)Math.Floor(TileFrameHeight / _fit.Scale));
-    }
-
-    private RoiRect TileAt(double centreX, double centreY) => new(
-        (uint)Math.Round(Math.Clamp(centreX - _tileWidth / 2.0, 0, RoiScaler.ReferenceWidth - _tileWidth)),
-        (uint)Math.Round(Math.Clamp(centreY - _tileHeight / 2.0, 0, RoiScaler.ReferenceHeight - _tileHeight)),
-        (uint)_tileWidth, (uint)_tileHeight);
 }

@@ -4,8 +4,8 @@ namespace SignaturePlugin;
 
 /// <summary>
 /// What tracking costs, summarised once per <see cref="Interval"/> for <c>--verbose</c>: how long the plugin
-/// spent in each state, how much OCR the engine was asked for per tick in each, how many search tiles and ROI
-/// pushes there were, and how long the plugin's own tick handler took. One line per window, never per tick —
+/// spent in each state, how much OCR the engine was asked for per tick in each, how many ticks the counter was
+/// the probe and how many ROI pushes there were, and how long the plugin's own tick handler took. One line per window, never per tick —
 /// the numbers are how a live run is judged, so they must not themselves be a cost.
 /// </summary>
 /// <remarks>
@@ -26,7 +26,7 @@ internal sealed class TrackingStats
     private readonly Func<TimeSpan> _clock;
     private readonly int[] _ticks = new int[States];
     private readonly double[] _area = new double[States];
-    private int _tiles, _pushes;
+    private int _probes, _pushes;
     private double _handlerTotalMs, _handlerMaxMs;
     private TimeSpan _windowStart;
 
@@ -36,15 +36,15 @@ internal sealed class TrackingStats
         _windowStart = clock();
     }
 
-    /// <summary>One tick: the state it was scanned in, the OCR area it carried, whether it carried a search tile,
+    /// <summary>One tick: the state it was scanned in, the OCR area it carried, whether the counter was the probe,
     /// and how long the plugin's handler took.</summary>
-    public void Tick(TrackingState state, double ocrArea, bool searchTile, double handlerMs)
+    public void Tick(TrackingState state, double ocrArea, bool probe, double handlerMs)
     {
         var s = (int)state;
         _ticks[s]++;
         _area[s] += ocrArea;
-        if (searchTile)
-            _tiles++;
+        if (probe)
+            _probes++;
         _handlerTotalMs += handlerMs;
         _handlerMaxMs = Math.Max(_handlerMaxMs, handlerMs);
     }
@@ -71,12 +71,12 @@ internal sealed class TrackingStats
             line = string.Create(CultureInfo.InvariantCulture,
                 $"signature perf {elapsed.TotalSeconds:0.0}s: ticks={ticks} state idle/tracking/lost={Share(0)}/{Share(1)}/{Share(2)}% " +
                 $"ocr-area/tick vs counter alone ({BaselineArea:0} px) idle={Area(0)} tracking={Area(1)} lost={Area(2)} " +
-                $"search-tiles={_tiles} pushes={_pushes} handler avg={_handlerTotalMs / ticks:0.00}ms max={_handlerMaxMs:0.0}ms");
+                $"probe-ticks={_probes} pushes={_pushes} handler avg={_handlerTotalMs / ticks:0.00}ms max={_handlerMaxMs:0.0}ms");
         }
 
         Array.Clear(_ticks);
         Array.Clear(_area);
-        _tiles = _pushes = 0;
+        _probes = _pushes = 0;
         _handlerTotalMs = _handlerMaxMs = 0;
         _windowStart = now;
         return line;

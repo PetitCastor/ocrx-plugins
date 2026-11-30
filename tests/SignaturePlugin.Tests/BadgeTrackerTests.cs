@@ -7,10 +7,10 @@ namespace SignaturePlugin.Tests;
 
 /// <summary>
 /// <see cref="BadgeTracker"/> driven through an <see cref="OcrScene"/>: the counter ROI is read for whatever
-/// words lie in its rect, so lock, placement, motion, loss, the occasional search and the verification of a
-/// found place are exercised end to end. The scene's text is either invented (to place a number exactly) or the
-/// recorded OCR of four real cockpit captures (<see cref="CockpitFrame"/>). The budget of all this — OCR area,
-/// pushes, tiles — is in <see cref="TrackingBudgetTests"/>.
+/// words lie in its rect, so lock, placement, motion, loss, the probe that looks for a lost number and the
+/// verification of a found place are exercised end to end. The scene's text is either invented (to place a number
+/// exactly) or the recorded OCR of four real cockpit captures (<see cref="CockpitFrame"/>). The budget of all
+/// this — OCR area, pushes, probe ticks — is in <see cref="TrackingBudgetTests"/>.
 /// </summary>
 public class BadgeTrackerTests
 {
@@ -132,7 +132,7 @@ public class BadgeTrackerTests
         Assert.Equal(TrackingState.Idle, rig.Tracker.State);
         Assert.Null(rig.Tracker.LastSeen);
         Assert.Equal(0, rig.Pushes);
-        Assert.Equal(0, rig.TileTicks);
+        Assert.Equal(0, rig.ProbeTicks);
         Assert.Equal(300 * TrackingStats.BaselineArea, rig.Area);
     }
 
@@ -197,7 +197,7 @@ public class BadgeTrackerTests
         Assert.True(settled.SequenceEqual(rig.Tracker.CurrentSet()));
     }
 
-    /// <summary>One missed read in a few is OCR, not loss: nothing is searched for and nothing is pushed.</summary>
+    /// <summary>One missed read in a few is OCR, not loss: nothing is probed for and nothing is pushed.</summary>
     [Fact]
     public void A_short_run_of_unread_ticks_is_not_a_loss()
     {
@@ -208,7 +208,7 @@ public class BadgeTrackerTests
         rig.Scene.Remove(_ => true);
         rig.Run(BadgeTracker.LostAfterMisses - 1);
         Assert.Equal(TrackingState.Tracking, rig.Tracker.State);
-        Assert.Equal(0, rig.TileTicks);
+        Assert.Equal(0, rig.ProbeTicks);
         Assert.Equal(0, rig.Pushes);
 
         rig.Scene.Add("2,000", number);
@@ -216,48 +216,46 @@ public class BadgeTrackerTests
         Assert.Equal(0, rig.Tracker.Missed);
     }
 
-    /// <summary>A number that went away for good: lost after a few ticks, one tile every few ticks, and at
-    /// the timeout the counter is back at the calibrated rect, pushed once — after which it costs nothing.</summary>
+    /// <summary>A number that went away for good: lost after a few ticks, the counter ROI becomes the probe (one
+    /// push) and at the timeout it is back at the calibrated rect (one push) — after which it costs nothing.</summary>
     [Fact]
-    public void A_vanished_number_is_searched_for_rarely_then_given_up_on()
+    public void A_vanished_number_is_probed_for_then_given_up_on()
     {
         var rig = new TrackerRig(new OcrScene().Add("17,200", Number(1273, 464, 56, 15)));
         rig.Run(15);
-        var placed = rig.Counter;
-        Assert.NotEqual(Rois.Counter.Rect, placed);
+        Assert.NotEqual(Rois.Counter.Rect, rig.Counter);
         rig.Scene.Remove(_ => true);
 
-        var tileTicks = new List<int>();
         var pushesBefore = rig.Pushes;
+        var probeTicks = new List<int>();
         var timeoutTicks = (int)Math.Ceiling(BadgeTracker.LostTimeout / TimeSpan.FromMilliseconds(100));
         for (var tick = 1; tick <= timeoutTicks + 2; tick++)
         {
             rig.Step();
-            if (rig.LastHadTile)
-                tileTicks.Add(tick);
+            if (rig.LastWasProbe)
+                probeTicks.Add(tick);
             if (tick < BadgeTracker.LostAfterMisses)
                 Assert.Equal(TrackingState.Tracking, rig.Tracker.State);
         }
 
-        // Never more than one tile in any window of SearchEveryTicks ticks, and none before the loss.
-        Assert.NotEmpty(tileTicks);
-        Assert.All(tileTicks, t => Assert.True(t > BadgeTracker.LostAfterMisses));
-        for (var i = 1; i < tileTicks.Count; i++)
-            Assert.True(tileTicks[i] - tileTicks[i - 1] >= BadgeTracker.SearchEveryTicks, $"tiles at {string.Join(",", tileTicks)}");
+        // The probe is one run of ticks that starts after the loss and ends at the timeout.
+        Assert.NotEmpty(probeTicks);
+        Assert.All(probeTicks, t => Assert.True(t > BadgeTracker.LostAfterMisses));
+        Assert.Equal(probeTicks.Count, probeTicks[^1] - probeTicks[0] + 1);
         Assert.Contains(rig.Services.VerboseLogs, l => l.Contains("lost near"));
         Assert.Contains(rig.Services.VerboseLogs, l => l.Contains("calibrated position"));
 
-        // Gave up: idle, calibrated, and from here on nothing is pushed or searched.
+        // Gave up: idle, calibrated, and from here on nothing is pushed or probed.
         Assert.Equal(TrackingState.Idle, rig.Tracker.State);
         Assert.Equal([Rois.Counter], rig.Tracker.CurrentSet());
         var pushes = rig.Pushes;
-        var tiles = rig.TileTicks;
+        var probes = rig.ProbeTicks;
         rig.Run(100);
         Assert.Equal(pushes, rig.Pushes);
-        Assert.Equal(tiles, rig.TileTicks);
+        Assert.Equal(probes, rig.ProbeTicks);
 
-        // Tiles come and go (two pushes each), plus the one that puts the counter back.
-        Assert.InRange(pushes - pushesBefore, 1, 2 * tileTicks.Count + 2);
+        Assert.Equal(2, pushes - pushesBefore); // the probe out, the calibrated rect back
+        Assert.Equal(1, rig.MostRois);
     }
 
     /// <summary>The timeout is three seconds of the engine's scan interval, not of a fixed number of ticks — but
@@ -283,9 +281,10 @@ public class BadgeTrackerTests
         Assert.InRange(ticksToIdle, expectedTicks, expectedTicks + 2);
     }
 
-    /// <summary>The number comes back to where the counter is: it is read again without any search.</summary>
+    /// <summary>The number comes back to where it was while the probe is looking: the probe finds it, the counter
+    /// goes back on it, and it is read again.</summary>
     [Fact]
-    public void A_number_that_returns_to_the_counter_is_read_again()
+    public void A_number_that_returns_to_the_counter_is_found_by_the_probe_and_read_again()
     {
         var rig = new TrackerRig(new OcrScene().Add("2,000", Calibrated2000));
         rig.Run(5);
@@ -294,61 +293,175 @@ public class BadgeTrackerTests
         Assert.Equal(TrackingState.Lost, rig.Tracker.State);
 
         rig.Scene.Add("2,000", Calibrated2000);
-        rig.Step();
+        rig.Run(3);
 
         Assert.Equal(TrackingState.Tracking, rig.Tracker.State);
+        Assert.Equal(0, rig.Tracker.Missed);
         Assert.Equal(2, rig.Acquired);
+        Assert.False(rig.LastWasProbe);
     }
 
-    /// <summary>A flick of the camera: the number is 150 px away from the counter. A search tile finds it, the counter
-    /// goes there and reads it.</summary>
+    /// <summary>A flick of the camera: the number is 100 px from where it was and 60 above. The probe finds it, the
+    /// counter goes there and reads it.</summary>
     [Fact]
-    public void A_number_that_jumps_away_is_found_by_a_search_tile()
+    public void A_number_that_jumps_away_is_found_by_the_probe()
     {
         var rig = new TrackerRig(new OcrScene().Add("2,000", Calibrated2000));
         rig.Run(10);
 
-        rig.Scene.Remove(_ => true).Add("2,000", Number(1273 - 150, 464 - 70, 46, 15));
+        rig.Scene.Remove(_ => true).Add("2,000", Number(1273 - 100, 464 - 60, 46, 15));
         rig.Run(40);
 
         Assert.Equal(TrackingState.Tracking, rig.Tracker.State);
         Assert.Equal(1, rig.Searched);
         Assert.Equal(0, rig.Tracker.Missed);
         var seen = rig.Tracker.LastSeen!.Value;
-        Assert.Equal(1123, seen.X);
-        Assert.Equal(394, seen.Y);
+        Assert.Equal(1173, seen.X);
+        Assert.Equal(404, seen.Y);
     }
 
-    /// <summary>A number cut by the tile's edge reads as a fragment ("7,200" for "117,200"), which must not be
-    /// taken for a place.</summary>
+    /// <summary>The probe is the counter ROI at another size and scale, and what it reads is a place, never a
+    /// reading: the tracker hands the plugin an empty one, so nothing it finds can be emitted.</summary>
     [Fact]
-    public void A_number_cut_by_the_search_tile_edge_is_not_taken_for_a_place()
+    public void A_probe_read_is_never_a_reading()
     {
         var rig = new TrackerRig(new OcrScene().Add("2,000", Calibrated2000));
         rig.Run(10);
         rig.Scene.Remove(_ => true);
-        rig.Run(BadgeTracker.LostAfterMisses); // the tile is in the set for the next scan
-        Assert.Equal(2, rig.Held.Count);
-        var tile = rig.Held[1].Rect;
+        rig.Run(BadgeTracker.LostAfterMisses + 1);
+        Assert.Equal(TrackingState.Lost, rig.Tracker.State);
 
-        // Straddling the tile's left edge: OCR sees a valid-looking "7,200" against the edge.
-        rig.Scene.Add("117,200", Number((int)tile.X - 20, (int)tile.Y + 100, 68));
+        rig.Scene.Add("2,000", Calibrated2000);
+        rig.Step();
+
+        Assert.True(rig.LastWasProbe);
+        Assert.True(rig.Tracker.LastReadWasProbe);
+        Assert.Equal(CounterReading.Unread, rig.Tracker.LastReading);
+        Assert.False(rig.Tracker.LastReading!.HasNumber);
+        Assert.Equal(1, rig.Searched); // it did find the place
+    }
+
+    /// <summary>A read scanned through the rect the tracker has since left is as good as a fresh one, and is
+    /// taken for what it is by its own scale: a normal read that arrives while the probe is out finds the number
+    /// and brings the counter back, with no probe left behind.</summary>
+    [Fact]
+    public void A_normal_read_in_flight_while_probing_is_a_normal_read()
+    {
+        var rig = new TrackerRig(new OcrScene().Add("2,000", Calibrated2000));
+        rig.Run(10);
+        var normal = rig.Held;
+        rig.Scene.Remove(_ => true);
+        rig.Run(BadgeTracker.LostAfterMisses);
+        Assert.Equal(TrackingState.Lost, rig.Tracker.State);
+
+        rig.Scene.Add("2,000", Calibrated2000);
+        rig.Tracker.Observe(rig.Scene.Scan(normal), rig.Services);
+
+        Assert.Equal(TrackingState.Tracking, rig.Tracker.State);
+        Assert.False(rig.Tracker.LastReadWasProbe);
+        Assert.True(rig.Tracker.LastReading!.HasNumber);
+        Assert.NotEqual(BadgeTracker.ProbeScale, rig.Tracker.CurrentSet()[0].Scale);
+    }
+
+    /// <summary>The other way round: a probe read that arrives after the probe was found or given up on says
+    /// nothing, and is not a missed tick either.</summary>
+    [Fact]
+    public void A_probe_read_in_flight_after_the_probe_is_over_is_ignored()
+    {
+        var rig = new TrackerRig(new OcrScene().Add("2,000", Calibrated2000));
+        rig.Run(10);
+        rig.Scene.Remove(_ => true);
+        rig.Run(BadgeTracker.LostAfterMisses);
+        var probe = rig.Held;
+        rig.Scene.Add("2,000", Number(1173, 404, 46, 15));
+        rig.Step(); // found: the counter is on the place now, to verify it
+        Assert.Equal(TrackingState.Tracking, rig.Tracker.State);
+        var missed = rig.Tracker.Missed;
+        var set = rig.Tracker.CurrentSet();
+
+        rig.Tracker.Observe(rig.Scene.Scan(probe), rig.Services);
+
+        Assert.True(rig.Tracker.LastReadWasProbe);
+        Assert.Equal(CounterReading.Unread, rig.Tracker.LastReading);
+        Assert.Equal(missed, rig.Tracker.Missed);
+        Assert.Equal(set, rig.Tracker.CurrentSet());
+    }
+
+    /// <summary>At a 1 s scan interval the timeout is 5 ticks, so the probe has one tick after it starts. A hit on
+    /// that last tick that the counter cannot read is given up on at once: the calibrated rect is back, and the
+    /// whole loss cost three pushes.</summary>
+    [Fact]
+    public void A_probe_hit_on_the_last_tick_before_the_timeout_that_cannot_be_read_ends_cleanly()
+    {
+        var scene = new OcrScene().Add("2,000", Calibrated2000);
+        scene.Blind = (rect, scale) => scale >= 5 && rect.X < 1400 && rect.X + rect.Width > 1090 && rect.Y < 440 && rect.Y + rect.Height > 380;
+        var rig = new TrackerRig(scene, scanInterval: TimeSpan.FromSeconds(1));
+        rig.Run(5);
+        scene.Remove(_ => true);
+        var pushes = rig.Pushes;
+        rig.Run(BadgeTracker.LostAfterMisses + 1); // the probe armed, one blank probe tick: the last before the timeout
+        Assert.Equal(TrackingState.Lost, rig.Tracker.State);
+
+        scene.Add("11,200", Number(1150, 420, 56, 16));
+        rig.Run(5);
+
+        Assert.Equal(1, rig.Searched);
+        Assert.Equal(TrackingState.Idle, rig.Tracker.State);
+        Assert.Equal([Rois.Counter], rig.Tracker.CurrentSet());
+        Assert.Equal(3, rig.Pushes - pushes);
+        Assert.Equal(1, rig.MostRois);
+    }
+
+    /// <summary>The same last tick, with a number the counter can read: it is verified and followed.</summary>
+    [Fact]
+    public void A_probe_hit_on_the_last_tick_before_the_timeout_that_can_be_read_is_followed()
+    {
+        var rig = new TrackerRig(new OcrScene().Add("2,000", Calibrated2000), scanInterval: TimeSpan.FromSeconds(1));
+        rig.Run(5);
+        rig.Scene.Remove(_ => true);
+        var pushes = rig.Pushes;
+        rig.Run(BadgeTracker.LostAfterMisses + 1);
+
+        rig.Scene.Add("2,000", Number(1173, 404, 46, 15));
+        rig.Run(3);
+
+        Assert.Equal(TrackingState.Tracking, rig.Tracker.State);
+        Assert.Equal(0, rig.Tracker.Missed);
+        Assert.InRange(rig.Pushes - pushes, 2, 3);
+        Assert.Equal(1, rig.MostRois);
+    }
+
+    /// <summary>A number cut by the probe's edge reads as a fragment ("7,200" for "117,200"), which must not be
+    /// taken for a place.</summary>
+    [Fact]
+    public void A_number_cut_by_the_probe_edge_is_not_taken_for_a_place()
+    {
+        var rig = new TrackerRig(new OcrScene().Add("2,000", Calibrated2000));
+        rig.Run(10);
+        rig.Scene.Remove(_ => true);
+        rig.Run(BadgeTracker.LostAfterMisses); // the probe is the counter for the next scan
+        var probe = Assert.Single(rig.Held);
+        Assert.Equal(BadgeTracker.ProbeScale, probe.Scale);
+
+        // Straddling the probe's left edge: OCR sees a valid-looking "7,200" against the edge.
+        rig.Scene.Add("117,200", Number((int)probe.Rect.X - 20, (int)probe.Rect.Y + 100, 68));
         rig.Step();
 
         Assert.Equal(0, rig.Searched);
     }
 
-    /// <summary>A word a search tile finds that looks like a signature and is not one. The counter moved onto it reads nothing, so the place is
-    /// thrown away — and ignored the next time.</summary>
+    /// <summary>A word the probe finds that looks like a signature and is not one. The counter moved onto it reads
+    /// nothing at its own scale, so the place is thrown away — and ignored the next time.</summary>
     [Fact]
-    public void A_decoy_found_by_a_search_tile_is_rejected_when_the_counter_cannot_read_it()
+    public void A_decoy_found_by_the_probe_is_rejected_when_the_counter_cannot_read_it()
     {
         var decoy = Number(1150, 420, 56, 16);
         var scene = new OcrScene().Add("2,000", Calibrated2000);
-        // OCR reads the decoy in a search tile but not at the counter's scale 6, which is how it looks like a number and is not one.
+        // OCR reads the decoy in the probe but not at the counter's scale 6, which is how it looks like a number and is not one.
         scene.Blind = (rect, scale) => scale >= 5 && rect.X < 1400 && rect.X + rect.Width > 1090 && rect.Y < 440 && rect.Y + rect.Height > 380;
         var rig = new TrackerRig(scene);
         rig.Run(10);
+        var pushes = rig.Pushes;
 
         scene.Remove(_ => true).Add("11,200", decoy);
         rig.Run(60);
@@ -358,12 +471,13 @@ public class BadgeTrackerTests
         Assert.Contains(rig.Services.VerboseLogs, l => l.Contains("rejected: no number read"));
         Assert.Equal(TrackingState.Idle, rig.Tracker.State);
         Assert.Equal([Rois.Counter], rig.Tracker.CurrentSet());
+        Assert.Equal(3, rig.Pushes - pushes); // the probe out, onto the decoy, back to the calibrated rect
     }
 
-    /// <summary>A rejected place stays ignored: the next time the number is lost and the tile sees the same decoy,
-    /// it is not locked again.</summary>
+    /// <summary>A rejected place stays ignored: the next time the number is lost and the probe sees the same decoy,
+    /// it is not verified again.</summary>
     [Fact]
-    public void A_rejected_place_is_ignored_the_next_time()
+    public void A_rejected_place_is_skipped_by_the_next_probe()
     {
         var decoy = Number(1150, 420, 56, 16);
         var scene = new OcrScene().Add("2,000", Calibrated2000);
@@ -383,6 +497,7 @@ public class BadgeTrackerTests
 
         Assert.Equal(1, rig.Searched);   // still just the first: the second time the decoy was passed over
         Assert.Equal(1, rig.Rejected);
+        Assert.Equal(TrackingState.Idle, rig.Tracker.State);
     }
 
     [Fact]
@@ -543,7 +658,7 @@ public class BadgeTrackerTests
         Assert.True(rig.Counter.X + rig.Counter.Width > held.X + held.Width, "the rect grew on the right");
     }
 
-    /// <summary>A cut on a place a search tile only suggested is not evidence of anything: it counts as a read that found nothing.</summary>
+    /// <summary>A cut on a place the probe only suggested is not evidence of anything: it counts as a read that found nothing.</summary>
     [Fact]
     public void A_cut_read_never_acquires_from_idle()
     {
@@ -650,7 +765,9 @@ public class BadgeTrackerTests
     /// <summary>
     /// A number moving along the left edge of the canvas: the rect is flush with the edge and cannot have the full
     /// margin there, so "the margin is short" must not be a reason to move it on every read. Pushes follow the
-    /// motion along the edge at the usual rate, not one per tick.
+    /// motion along the edge at the usual rate, not one per tick. Vertical motion is the dearest: the width reserve
+    /// takes area out of the 2.4x budget that the headroom below the number would have used, so the rect is
+    /// pushed more often (3.5 a second measured) — accepted, a push for a little less OCR.
     /// </summary>
     [Fact]
     public void A_number_moving_along_the_canvas_edge_pushes_at_the_usual_rate()
@@ -670,7 +787,7 @@ public class BadgeTrackerTests
         }
 
         Assert.Equal(TrackingState.Tracking, rig.Tracker.State);
-        Assert.InRange((rig.Pushes - pushes) / 6.0, 0, 2.6); // 60 ticks of 100 ms
+        Assert.InRange((rig.Pushes - pushes) / 6.0, 0, 3.6); // 60 ticks of 100 ms
     }
 
     /// <summary>A number standing against the edge, rect flush with it: nothing is pushed.</summary>
@@ -711,7 +828,8 @@ public class BadgeTrackerTests
         Assert.True(widest <= BadgeTracker.MaxCutWidth * Rois.Counter.Rect.Width, $"the box grew to {widest}");
         Assert.Equal(TrackingState.Idle, rig.Tracker.State);
         Assert.Equal([Rois.Counter], rig.Tracker.CurrentSet());
-        Assert.Contains(rig.Services.VerboseLogs, l => l.Contains("calibrated position"));
+        // Ended by the timeout, or by the probe's own fragment at the edge being verified and rejected.
+        Assert.Contains(rig.Services.VerboseLogs, l => l.Contains("calibrated position") || l.Contains("rejected: no number read"));
     }
 
     /// <summary>The widening is also capped in number: a cut that repeats in the middle of the canvas is given up on too.</summary>

@@ -11,7 +11,7 @@ namespace SignaturePlugin;
 /// </summary>
 /// <remarks>
 /// The HUD is full of other text and numbers, and a false candidate is a lock on the wrong thing, so the
-/// rule is strict about form and loose only about the single-glyph misreads a search tile's low OCR
+/// rule is strict about form and loose only about the single-glyph misreads the probe's low OCR
 /// scale produces. Measured on four 2560x1440 cockpit frames (2026-11-01), the words that must NOT
 /// qualify include "15.9km" (read as <c>15.9krrt</c>), "90º" (read as <c>902</c>), "16.2km", "16.9K",
 /// "10.2K", "4.3K", "88.5", "27m/s", "5.0 G", "0/ 20", "89%", "5.0km", the PWR/WPN/THR/SHLD strip, the
@@ -20,7 +20,7 @@ namespace SignaturePlugin;
 /// one-to-three digit head followed by comma-and-three-digit groups.
 /// <para>
 /// A period is NOT taken for the thousands comma here, though <see cref="SignatureParser"/> does take it
-/// when reading the counter crop: a search tile sees the whole HUD, and a power-MFD readout of "4.314"
+/// when reading the counter crop: a probe sees the whole HUD, and a power-MFD readout of "4.314"
 /// (read from two of the four cockpit frames at several scales) is exactly a period-grouped number that
 /// even lands on a table entry (4300, within tolerance). The comma OCR misreads as a period in one try it
 /// reads correctly in another, so the cost is a retry, not a missed badge.

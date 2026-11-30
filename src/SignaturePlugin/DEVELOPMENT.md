@@ -66,16 +66,17 @@ distance line in it, just the number word.
 
 **Cost is the design.** The tracker runs in the engine's scan loop on a game machine, and every change of
 the ROI set is a push the engine republishes to its UI and overlay. Searching the screen with Detailed tiles
-on every tick (a 63-cell sweep with scale cycling was built and measured) spends 4.8x the calibrated counter's
-OCR on a standing badge, 10x while searching, and a push on almost every tick, and showed live as a lag spike on
-every read; so the counter reads the number itself and the search is rare:
+on every tick (a 63-cell sweep with scale cycling was measured) spends 4.8x the calibrated counter's OCR on a
+standing badge, 10x while searching, and a push on almost every tick, which shows live as a lag spike. So the
+counter reads the number itself, and when the number is lost the counter itself becomes the search: one ROI,
+never two, and two or three pushes for a whole loss.
 
-| State | Search tiles | Counter ROI | OCR per tick (vs counter alone, 70x44 at 6x = 110,880 px) |
-| --- | --- | --- | --- |
-| Idle (nothing read, or given up) | none | calibrated, never pushed | 1.00x |
-| Tracking | none | on the number; moved only when the number would leave its safe zone | 1.4x standing, up to 2.4x moving fast |
-| Lost (read within 3 s, not now) | one 400x250 at 2x tile every 5 ticks, from the 4th missed tick | holds its place | counter + 3.6x on 1 tick in 5 |
-| After 3 s | none | back at the calibrated rect, pushed once | 1.00x |
+| State | Counter ROI | OCR per tick (vs counter alone, 70x44 at 6x = 110,880 px) |
+| --- | --- | --- |
+| Idle (nothing read, or given up) | calibrated, never pushed | 1.00x |
+| Tracking | on the number; moved only when the number would leave its safe zone | 1.8x standing, up to 2.4x moving fast |
+| Lost (read within 3 s, not now) | a 330x200 probe at 2x around where the number should be | 2.38x |
+| After 3 s | back at the calibrated rect, pushed once | 1.00x |
 
 - **Headroom, not tracking pushes.** The counter is placed with the calibrated margins around the number
   (9 px left, 15 right, digits' centre 17.5 below the top, 26.5 above the bottom) plus 2 / 4 px of slack for
@@ -86,6 +87,13 @@ every read; so the counter reads the number itself and the search is rare:
   misreads 4 as 8. Why not more headroom, fewer pushes: OCR time barely grows with area on this machine
   (a 120x44 crop at scale 6 reads in the same ~4-8 ms as 70x44, a 160x90 in ~13 ms), but the area is still
   CPU on a CPU-bound game machine, so it is capped. Why not less: a push is a UI broadcast and overlay refresh.
+- **Width reserve.** A placed counter also has 12 px (about one glyph) either side of the number, so a signature
+  that gains or loses a digit still fits and costs no push. The pill the badge is drawn on hugs the pin icon and
+  the number and was centred on screen centre (x≈1281) for "2,000" and "17,200" alike, so it grows both ways;
+  that is suggestive rather than proven, since no capture has one target at two widths. The reserve is only
+  added when the rect is placed, so a number at the calibrated spot is still acquired without a push, and the
+  first width change beyond the calibrated rect costs one. It takes area out of the 2.4x budget, so a number
+  moving vertically pushes more often (about 3.5 a second) than one moving sideways.
 - **What margins OCR tolerates** (four cockpit frames, one margin grown at a time, the rest calibrated; read
   correct if the observed text parses to the right value): left margins of 5-75 px (past ~9 the pin
   icon comes into the crop) read correctly on all four frames at 30 of 36 settings and on three of four at
@@ -93,16 +101,23 @@ every read; so the counter reads the number itself and the search is rare:
   below it 12 of 16 — never fewer than three of four. The misses are single frames at single settings (OCR
   is chaotic about the exact crop), not a trend.
 - **Lost.** Four unread ticks (one in three reads is blank even with the badge in the rect, so fewer would
-  be noise) make the number lost: the counter holds, and every 5th tick one tile 400x250 at scale 2 (about
-  12 ms; found a number that was plainly there at 28-30 of 35 positions) is centred where the number
-  should be by dead reckoning. A candidate in it that is not cut by the tile's edge is a new place: the
-  counter goes there and has 6 ticks to read a number, or the place is rejected and ignored for 150 ticks
-  (doubling when it comes back). After 3 seconds of the engine's scan interval (never fewer than 5 ticks: at an interval of 750 ms or more it
-  is 5 ticks, 3.75 s at 750 ms) the search ends and the
-  counter returns to the calibrated rect, once.
-- **What it does not do.** It does not find a badge that appears far from the calibrated rect, or comes back
-  after the 3 seconds: idle is exactly the plugin before tracking existed. Whole-screen search was measured
-  and rejected on cost.
+  be noise) make the number lost, and the counter ROI itself becomes a probe: one push to a 330x200 rect read
+  at scale 2, centred where the number should be by dead reckoning and shifted to take in where it was last
+  seen (a 400x250 crop at 2x took about 12 ms and found a number that was plainly there at 28-30 of 35
+  positions; 330x200 keeps the area at 2.4x the counter's, paid on every tick of the loss). Nothing else
+  moves the rect while it is lost. A probe read only says where: at scale 2 it can misread a digit and its
+  boxes wobble by up to 9 px, so it is never the signature (the plugin is handed an empty reading) and a probe
+  read is told from a normal one by its own rect, not by the tracker's state, since a tick can still be in
+  flight from before the last push. A candidate in it that is not cut by the probe's edge is a new place: the
+  counter goes there (one push, at its own scale, with 10 px of extra margin each side for the probe's wobble)
+  and has 6 ticks to read a number, or the place is rejected and ignored for 150 ticks (doubling when it comes
+  back). After 3 seconds of the engine's scan interval (never fewer than 5 ticks: 3.75 s at 750 ms) from the
+  last read, the search ends and the counter returns to the calibrated rect, once; a hit counts the ticks
+  already missed, so one on the last tick is verified for a tick and then given up on. A loss costs two
+  pushes when the number is gone or found, and three for a decoy.
+- **What it does not do.** It does not find a badge that appears far from the calibrated rect, jumps outside
+  the probe, or comes back after the 3 seconds: idle is exactly the plugin before tracking existed.
+  Whole-screen search was measured and rejected on cost.
 - **What is a number** (`CounterReader`; two live failures, 2026-11-01, are why it is strict). A number is a
   comma-grouped word of at least 32 px (an 18 px "40" is a fragment), with no letters attached, no decimal
   point and no unit-like word right after it; or a read with no letters at all that parses to a whole
@@ -128,7 +143,7 @@ every read; so the counter reads the number itself and the search is rare:
   *presence* for the absence debounce (the badge is there, misaligned, like a number matching no cluster), so
   it neither confirms an absence nor shows a value. On a followed number it widens the box one glyph towards
   the cut and the counter is placed again — one push — so the next read has the whole number; from idle, or on
-  a place a search tile only suggested, it acquires nothing. A fragment reaching the right edge (never a valid
+  a place the probe only suggested, it acquires nothing. A fragment reaching the right edge (never a valid
   number: thousands groups are three digits) widens the rect to the right the same way.
 - **The second line under the badge** starts about 22 px below the number's centre (from the live log: number
   box y 462-478, line top 493), 4 px inside the calibrated rect's bottom margin (26.5): it cannot be kept out
@@ -147,12 +162,12 @@ every read; so the counter reads the number itself and the search is rare:
 - **FOV.** `StarCitizenFovZoom` sets the counter's height, scale and the fallback position; margins and the
   headroom scale with the zoom, and a FOV change zooms the remembered box about screen centre.
 - **Replay.** With the engine replaying recorded frames tracking is off exactly like the FOV: the calibrated
-  rect, no tiles, no pushes, and the text is read as before.
-- **Logs.** Under `--verbose`: `signature badge acquired at (x,y) WxH`, `lost near (x,y)`,
-  `candidate at (x,y) ... found by search`, `rejected: no number read`, and `back at the calibrated
+  rect, no probe, no pushes, and the text is read as before.
+- **Logs.** Under `--verbose`: `signature badge acquired at (x,y) WxH`, `lost near (x,y) — probing for it`,
+  `candidate at (x,y) ... found by probe`, `rejected: no number read`, and `back at the calibrated
   position`. And once every 5 s — never per tick — the performance line a live run is judged by:
   `signature perf 5.0s: ticks=48 state idle/tracking/lost=2/98/0% ocr-area/tick vs counter alone (110880 px)
-  idle=1.00x tracking=1.41x lost=- search-tiles=0 pushes=0 handler avg=0.40ms max=2.1ms`.
+  idle=1.00x tracking=1.41x lost=- probe-ticks=0 pushes=0 handler avg=0.40ms max=2.1ms`.
 - **Manual-tick dumps.** With `saveDebugFrames` on, a hotkey press writes the counter crop (the rect the
   text was read through, up to a tick behind the badge). The whole frame — about 4 MB a press at 2560x1440 —
   is written only with its own opt-in, `"dumpFullFrameOnManual": true` in the plugin's `config.json`
@@ -161,9 +176,10 @@ every read; so the counter reads the number itself and the search is rare:
 The tests (`BadgeTrackerTests`, `TrackingBudgetTests`, `TrackingStatsTests`, `SignatureCandidatesTests`,
 `SignaturePluginTrackingTests`) run on an `OcrScene` that scans whatever ROI set the plugin last pushed, one
 tick late, like the engine, and on the recorded OCR of four real cockpit frames. `TrackingBudgetTests` pin
-the cost: idle is the baseline with 0 pushes, a standing number at most 1.5x with no further pushes, a number
-moving 10 px a tick about 2 pushes a second within 2.4x, and a lost number at most one tile in five ticks and
-an end to the search. They cannot run Windows OCR, so what OCR does — which crops it reads, how its boxes
+the cost: idle is the baseline with 0 pushes, a standing number at most 2x with no further pushes (and none for a
+width change the reserve holds), a number moving 10 px a tick about 2 pushes a second within 2.4x, and a lost
+number a probe of at most 2.4x with two pushes when it is gone or found, three for a decoy, and an end to the
+search. They cannot run Windows OCR, so what OCR does — which crops it reads, how its boxes
 wobble — is in the fixture and in `OcrScene.Blind`, not simulated.
 
 Full walkthrough: ROI kinds, scale, error handling, session events, testing, config, and CLI are in

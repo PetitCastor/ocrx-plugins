@@ -6,8 +6,8 @@ namespace SignaturePlugin;
 /// <summary>
 /// The regions this plugin subscribes, in reference space (2560x1440), as calibrated. The live set
 /// is these rects zoomed for Star Citizen's current FOV (<see cref="StarCitizenFovZoom"/>), with the
-/// counter then moved onto the number wherever <see cref="BadgeTracker"/> last read it, plus, briefly, one
-/// Detailed OCR tile while it is looking for a number it has lost. <see cref="SignaturePlugin.Rois"/> serves that
+/// counter then moved onto the number wherever <see cref="BadgeTracker"/> last read it, or enlarged into a
+/// search probe while it is looking for a number it has lost. <see cref="SignaturePlugin.Rois"/> serves that
 /// set and pushes it to the engine whenever it changes.
 /// </summary>
 public static class Rois
