@@ -1,6 +1,6 @@
 # OCRX Plugins
 
-This repository is the official source for plugins used by OCRX Engine. A
+This repository is the official source for plugins used by [OCRX Engine](https://ocrx.org). A
 plugin uses `Ocrx.Sdk` to subscribe to the engine's OCR stream, interpret the
 text extracted from screen images, and emit plugin-specific records. The SDK
 owns the connection, subscription, reconnection, and shutdown lifecycle.
@@ -9,7 +9,7 @@ owns the connection, subscription, reconnection, and shutdown lifecycle.
 
 | Plugin | Purpose |
 | --- | --- |
-| [SignaturePlugin](src/SignaturePlugin/README.md) | Interprets mining scan signatures as ore-cluster metadata. |
+| [SignaturePlugin](src/SignaturePlugin/README.md) | Star Citizen mining: interprets scan signatures as ore-cluster metadata. |
 
 `src/MissionPlugin` and `src/RefineryPlugin` are frozen proofs of concept. They are deliberately
 outside `OcrxPlugins.slnx`: nothing builds, tests, or releases them, and they are expected to drift
