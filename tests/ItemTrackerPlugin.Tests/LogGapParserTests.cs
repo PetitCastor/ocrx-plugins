@@ -119,17 +119,17 @@ public class LogGapParserTests
             "kioskId[747184179935] client_price[19175.000000] itemClassGUID[27adea05-f94d-4439-872d-b043a631c34f] " +
             "itemName[grin_tractor_01] quantity[1]  [Team_CoreGameplayFeatures][Shops][UI]");
 
-        var buy = Assert.IsType<ShopBuyRequested>(ev);
+        var buy = Assert.IsType<ShopItemBought>(ev);
         Assert.Equal("SCShop_Cargo_Office", buy.ShopName);
-        Assert.Equal("grin_tractor_01", buy.ItemName);
+        Assert.Equal("grin_tractor_01", buy.ItemClass);
         Assert.Equal(1, buy.Quantity);
-        Assert.Equal(19175.0, buy.Price);
+        Assert.Equal(19175m, buy.Price);
     }
 
     [Fact]
     public void An_unreadable_kiosk_price_is_unknown_not_zero()
     {
-        var buy = Assert.IsType<ShopBuyRequested>(Event(
+        var buy = Assert.IsType<ShopItemBought>(Event(
             "<2026-08-09T12:01:52.875Z> [Notice] <CEntityComponentShopUIProvider::SendShopBuyRequest> " +
             "Sending SShopBuyRequest - playerId[1] shopId[2] shopName[SCShop_Cargo_Office] kioskId[3] " +
             "client_price[n/a] itemClassGUID[x] itemName[grin_tractor_01] quantity[1]  [Team_CoreGameplayFeatures][Shops][UI]"));
@@ -164,9 +164,10 @@ public class LogGapParserTests
             "kioskId[747184179935] kioskState[BuyRequestProcessing] result[Success] type[Buying] " +
             "[Team_CoreGameplayFeatures][Shops][UI]");
 
-        var flow = Assert.IsType<ShopFlowResolved>(ev);
+        var flow = Assert.IsType<ShopBuyAnswered>(ev);
         Assert.True(flow.Succeeded);
-        Assert.Equal("Buying", flow.Type);
+        Assert.Equal("747184179940", flow.ShopId);
+        Assert.Equal("SCShop_Cargo_Office", flow.ShopName);
         Assert.Equal("BuyRequestProcessing", flow.KioskState);
     }
 }

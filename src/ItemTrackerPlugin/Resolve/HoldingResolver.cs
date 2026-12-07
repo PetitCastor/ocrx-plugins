@@ -33,18 +33,30 @@ public sealed class HoldingResolver
     private static readonly TimeSpan StaleAfter = TimeSpan.FromDays(30);
 
     /// <summary>
-    /// When a new game build was first played, and which. Updates move stored items
-    /// server-side without logging it: all 13 placements checked across build 12519617 had
-    /// been moved to the station the player first spawned at afterwards.
+    /// When a new game build was first played, and which.
+    /// <para>
+    /// An update that comes with a character reset starts the player over, and the ledger starts
+    /// over with it: everything held before the reset is cleared, and only what the logs show
+    /// afterwards is tracked. An update without one is not known to move anything.
+    /// </para>
     /// </summary>
     /// <param name="Spawn">
-    /// The location the player first arrived at in the new build, if the logs say.
+    /// The location the player first arrived at in the new build, if the logs say. After a
+    /// reset, the new home location.
     /// </param>
     /// <param name="LeftFrom">
     /// Where the player last was before the update, if the logs say.
     /// </param>
+    /// <param name="ResetAt">
+    /// When the character creator opened, if the player had to recreate their character before
+    /// first spawning in this build; see <see cref="Ingest.CharacterCreatorOpened"/>.
+    /// </param>
     public readonly record struct GameUpdate(
-        DateTimeOffset At, int Build, string? Spawn = null, string? LeftFrom = null);
+        DateTimeOffset At, int Build, string? Spawn = null, string? LeftFrom = null, DateTimeOffset? ResetAt = null)
+    {
+        /// <summary>The update came with a character reset.</summary>
+        public bool CharacterReset => ResetAt is not null;
+    }
 
     private readonly List<GameUpdate> _updates;
 
@@ -110,11 +122,59 @@ public sealed class HoldingResolver
     /// <summary>The newest retrieval of a ship of each class.</summary>
     private readonly Dictionary<string, (DateTimeOffset At, string? LocationId)> _retrievals;
 
+    /// <summary>The player's ships by geid, which a locker is tied to by its own geid.</summary>
+    private readonly ShipFleet _fleet;
+
+    /// <summary>The class each ship's lockers name, by ship geid, for a ship never piloted
+    /// (so the vehicle table lacks its class). Generic "Template" lockers are left out.</summary>
+    private readonly Dictionary<string, string> _lockerClasses = new(StringComparer.Ordinal);
+
     /// <summary>The moment ages are measured against: now, unless a replay study pins it.</summary>
     private readonly DateTimeOffset _asOf;
 
     /// <summary>What the replay did with every move, for measuring its reliability.</summary>
     public LedgerReplay.ReplayStats ReplayStats => _ledger.Stats;
+
+    /// <summary>Whether parts hang off this entity (a helmet's visor, a weapon's scope), so what
+    /// sits on it is a part of it rather than something stored in it.</summary>
+    public bool HasParts(string geid) => _ledger.IsPartParent(geid);
+
+    /// <summary>
+    /// Whether this holding is a part of another item — a rifle's scope or magazine, a helmet's
+    /// visor — rather than something of its own. A list of what is somewhere shows the item and
+    /// leaves its parts to the item's own page, as a station's table does.
+    /// </summary>
+    public bool IsPart(ItemHolding holding) =>
+        holding.Chain.Take(holding.Chain.Count - 1).Any(link => link.Kind == InventoryKind.Container && HasParts(link.Key));
+
+    /// <summary>
+    /// Whether a death really cost the player this holding: it was stored inside something on
+    /// the body — a backpack, armour — and is not a part.
+    /// <para>
+    /// The game lists what hangs on the body when the player dies, and the respawn gives every
+    /// one of those back as a new entity, of the same class on the same port, two seconds
+    /// later: on 2026-11-21 the armour, backpack, rifles with their parts, the eight magazines
+    /// on the armour and the grenade all came back. What was stored inside them did not: a
+    /// multitool put in the backpack five minutes earlier never turned up again. So what sits
+    /// directly on the corpse — the listed gear, and what the ledger held on the body by count
+    /// — is not lost, and neither are the parts on it.
+    /// </para>
+    /// <para>
+    /// A death in a station leaves no body and writes no corpse listing: on 2026-11-22 the
+    /// respawn gave back the same entities, a helmet still in the backpack. Nothing is put on a
+    /// corpse then, so nothing is lost.
+    /// </para>
+    /// </summary>
+    /// <remarks>
+    /// The chain cannot tell: it walks through a backpack or armour without a link, so a rifle
+    /// in the backpack has the same one-link chain as the backpack. What the item sits in
+    /// directly does.
+    /// </remarks>
+    public bool IsLostAtDeath(ItemHolding holding) =>
+        holding.IsLostAtDeath && holding.Holder.Kind == InventoryKind.Container && !IsPart(holding);
+
+    /// <summary>Whether this holding is an item that has parts hanging off it.</summary>
+    public bool HasParts(ItemHolding holding) => holding.Geid is { } geid && HasParts(geid);
 
     /// <summary>Systems and place names as a player would recognise them.</summary>
     public PlaceCatalog Places { get; }
@@ -132,10 +192,12 @@ public sealed class HoldingResolver
         DateTimeOffset asOf,
         List<GameUpdate> updates,
         Dictionary<string, string> shipNames,
-        Dictionary<string, (DateTimeOffset At, string? LocationId)> retrievals)
+        Dictionary<string, (DateTimeOffset At, string? LocationId)> retrievals,
+        ShipFleet fleet)
     {
         _shipNames = shipNames;
         _retrievals = retrievals;
+        _fleet = fleet;
         _asOf = asOf;
         _updates = updates;
         _moves = moves;
@@ -144,8 +206,19 @@ public sealed class HoldingResolver
         _wornContainers = wornContainers;
         Places = places;
 
+        foreach (var (geid, info) in containers)
+        {
+            if (ShipStorage.TryShipClass(info.ClassName, out var lockerClass)
+                && !ShipFleet.IsGeneric(lockerClass)
+                && _fleet.OwnerOf(geid, lockerClass) is { } owner)
+                _lockerClasses.TryAdd(owner.Geid.ToString(CultureInfo.InvariantCulture), lockerClass);
+        }
+
+        // A character reset starts the tracker over, history included: an item the reset kept
+        // shows only the moves made since, the same as if the wipe date had been the reset.
+        var startedOver = updates.LastOrDefault(u => u.CharacterReset).At;
         _byGeid = moves
-            .Where(m => m.ItemGeid is not null)
+            .Where(m => m.ItemGeid is not null && m.Timestamp >= startedOver)
             .GroupBy(m => m.ItemGeid!)
             .ToDictionary(g => g.Key, g => g.OrderBy(m => m.Timestamp).ToList());
 
@@ -157,17 +230,37 @@ public sealed class HoldingResolver
             .Concat(wornContainers)
             .ToHashSet(StringComparer.Ordinal);
 
-        // An update that sent the player somewhere new moves their belongings there with them.
-        // One the player resumed from where they had logged out, or one with no logout place on
-        // record, is only weighed: nothing says it moved anything. Of the three updates in the local corpus, only 12519617 changed
-        // the spawn, and it is the one every checked item was moved by.
-        var relocations = updates
-            .Where(MovedThePlayer)
-            .Select(u => new LedgerReplay.Relocation(u.At, u.Build, new Holding(InventoryKind.Location, u.Spawn!)));
+        // A character reset clears everything the ledger held, whether or not the logs name the
+        // home location chosen. An update without a reset is only weighed: nothing says it moved
+        // anything. In the local corpus a spawn somewhere new without a reset (12572603, Orison
+        // after logging out at ARC-L1) is just where the player was sent, not where their storage
+        // went.
+        var resets = updates
+            .Where(u => u.CharacterReset)
+            .Select(u => new LedgerReplay.Reset(u.At, u.Build));
 
-        _ledger = LedgerReplay.Run(moves, worn, enumerations, carried, relocations);
+        _ledger = LedgerReplay.Run(moves, worn, enumerations, carried, resets);
         _survival = MeasureSurvival(_ledger.Stats.PlacementChecks, updates);
     }
+
+    /// <summary>
+    /// Each character reset and what it cleared, newest first, with places named as the player
+    /// knows them.
+    /// </summary>
+    public IReadOnlyList<CharacterResetReport> CharacterResets => _characterResets ??= ReportResets();
+
+    private IReadOnlyList<CharacterResetReport>? _characterResets;
+
+    private List<CharacterResetReport> ReportResets() =>
+        _ledger.Stats.Resets
+            .Select(r =>
+            {
+                var update = _updates.First(u => u.Build == r.Build);
+                return new CharacterResetReport(
+                    update.ResetAt ?? r.At, r.Build, update.Spawn is { } home ? PlaceLabel(home) : null, r.Wiped);
+            })
+            .OrderByDescending(r => r.ResetAt)
+            .ToList();
 
     /// <summary>Whether two location ids are the same place, allowing for the ids the game re-issues.</summary>
     private static bool SamePlace(PlaceCatalog places, string a, string b) =>
@@ -205,8 +298,10 @@ public sealed class HoldingResolver
         HashSet<string> wornContainers;
         PlaceCatalog places;
         List<GameUpdate> updates;
+        int? latestBuild;
         Dictionary<string, string> shipNames;
         Dictionary<string, (DateTimeOffset At, string? LocationId)> retrievals;
+        ShipFleet fleet;
 
         // Deferred keeps this a reader until SQLite actually serves the first SELECT.
         // Materialize every table-backed input under that one generation, then dispose the
@@ -220,9 +315,10 @@ public sealed class HoldingResolver
             containers = LoadContainers(cn);
             wornContainers = LoadWornContainers(cn);
             places = PlaceCatalog.Load(cn);
-            updates = LoadUpdates(cn);
+            (updates, latestBuild) = LoadUpdates(cn);
             shipNames = WikiVehicleCatalog.Load(cn);
             retrievals = LoadRetrievals(cn);
+            fleet = ShipFleet.Load(cn);
             readAdditionalSnapshot?.Invoke(cn);
             transaction.Commit();
         }
@@ -230,21 +326,59 @@ public sealed class HoldingResolver
         beforeReplay?.Invoke(cn);
         return new HoldingResolver(
             moves, worn, enumerations, locationNames, containers, wornContainers, places,
-            replayAsOf, updates, shipNames, retrievals);
+            replayAsOf, updates, shipNames, retrievals, fleet) { LatestBuild = latestBuild };
     }
 
-    /// <summary>What to call a ship class: its in-game name when the wiki knows it, else the class.</summary>
-    public string ShipLabel(string shipClass) => _shipNames.GetValueOrDefault(shipClass) ?? shipClass;
+    /// <summary>The build of the newest session in the logs: the game as it is installed now.</summary>
+    public int? LatestBuild { get; private init; }
 
     /// <summary>
-    /// Where and when a ship of this class last came out of storage, or null when the logs never
-    /// saw one retrieved. Several ships of one class cannot be told apart by their lockers, so
-    /// the newest retrieval of any of them stands for all.
+    /// What to call a ship: its class's in-game name when the wiki knows it, else the class. A
+    /// key is a ship geid when its lockers could be tied to the ship, else the class the lockers
+    /// name (see <see cref="ShipFleet"/>).
     /// </summary>
-    public ShipRetrieval? LastRetrieved(string shipClass) =>
-        _retrievals.TryGetValue(shipClass, out var r)
+    public string ShipLabel(string shipKey)
+    {
+        if (_fleet.Find(shipKey) is { } ship)
+        {
+            return ShipClassOf(shipKey, ship) is { } cls
+                ? _shipNames.GetValueOrDefault(cls) ?? cls
+                : "Unknown ship";
+        }
+        return _shipNames.GetValueOrDefault(shipKey) ?? shipKey;
+    }
+
+    /// <summary>
+    /// Where and when this ship last came out of storage, or null when the logs never saw it
+    /// retrieved. A ship known only by class stands for every ship of that class, so the newest
+    /// retrieval of any of them is given.
+    /// </summary>
+    public ShipRetrieval? LastRetrieved(string shipKey)
+    {
+        if (_fleet.Find(shipKey) is { } ship)
+        {
+            return ship.RetrievedAt is { } at
+                ? new ShipRetrieval(at, ship.RetrievedLocationId, ship.RetrievedLocationId is { } loc ? PlaceLabel(loc) : null)
+                : null;
+        }
+        return _retrievals.TryGetValue(shipKey, out var r)
             ? new ShipRetrieval(r.At, r.LocationId, r.LocationId is { } id ? PlaceLabel(id) : null)
             : null;
+    }
+
+    /// <summary>
+    /// Whether a newer ship of this one's class has since been called out, which means this one
+    /// was claimed or destroyed and its lockers' contents went with it. The Ships page keeps such
+    /// a ship as history rather than dropping what was last seen in it.
+    /// </summary>
+    public bool IsShipReplaced(string shipKey) =>
+        _fleet.Find(shipKey) is { } ship && _fleet.ReplacementOf(ship, ShipClassOf(shipKey, ship)) is not null;
+
+    /// <summary>When this ship was last seen, flown or called out; null for a ship known only by class.</summary>
+    public DateTimeOffset? ShipLastSeen(string shipKey) => _fleet.Find(shipKey)?.LastSeen;
+
+    private string? ShipClassOf(string shipKey, ShipRecord ship) =>
+        ship.ClassName ?? _lockerClasses.GetValueOrDefault(shipKey);
 
     /// <summary>
     /// Everything the ledger believes is currently held, by (place, item class): named entities
@@ -262,8 +396,7 @@ public sealed class HoldingResolver
                 {
                     rows.Add(Build(
                         where, itemClass, instance.Geid, quantity: 1, instance.Since, instance.ArrivedBy,
-                        instance.Confirmed, instance.Inferred, instance.IdentityAmbiguous,
-                        movedByUpdate: instance.MovedByUpdate));
+                        instance.Confirmed, instance.Inferred, instance.IdentityAmbiguous, origin: instance.Origin));
                 }
 
                 // One row per group, so a row's caveats and score hold for every unit it counts:
@@ -272,7 +405,7 @@ public sealed class HoldingResolver
                 {
                     rows.Add(Build(
                         where, itemClass, geid: null, group.Quantity, group.Since, group.ArrivedBy,
-                        group.Confirmed, group.Inferred, ambiguous: true, group.DuplicateRisk, group.MovedByUpdate));
+                        group.Confirmed, group.Inferred, ambiguous: true, group.DuplicateRisk, group.Origin));
                 }
             }
         }
@@ -290,7 +423,24 @@ public sealed class HoldingResolver
 
         return Build(
             where, instance.ItemClass, geid, quantity: 1, instance.Since, instance.ArrivedBy,
-            instance.Confirmed, instance.Inferred, instance.IdentityAmbiguous, movedByUpdate: instance.MovedByUpdate);
+            instance.Confirmed, instance.Inferred, instance.IdentityAmbiguous, origin: instance.Origin);
+    }
+
+    /// <summary>
+    /// Every purchase of an item class at a shop kiosk, newest first, leaving out the ones the
+    /// shop refused and the ones made before a character reset started the tracker over.
+    /// </summary>
+    public IReadOnlyList<Purchase> Purchases(string itemClass)
+    {
+        var startedOver = _updates.LastOrDefault(u => u.CharacterReset).At;
+        return _moves
+            .Where(m => m.MoveType == Ingest.LogIngestor.BuyMove && m.ItemClass == itemClass
+                        && !m.Failed && m.Timestamp >= startedOver)
+            .OrderByDescending(m => m.Timestamp)
+            .Select(m => new Purchase(
+                m.Timestamp, m.SourceKey, m.Units, m.Price,
+                m.TargetKind == InventoryKind.Location ? PlaceLabel(m.TargetKey) : null))
+            .ToList();
     }
 
     private string ClassOf(string geid) =>
@@ -303,7 +453,7 @@ public sealed class HoldingResolver
     private ItemHolding Build(
         Holding where, string itemClass, string? geid, int quantity, DateTimeOffset since,
         string arrivedBy, bool confirmed, bool inferred, bool ambiguous, bool duplicateRisk = false,
-        int? movedByUpdate = null)
+        ItemOrigin origin = ItemOrigin.Unknown)
     {
         var caveats = new List<string>();
         var score = 1.0;
@@ -353,6 +503,15 @@ public sealed class HoldingResolver
                         $"{(_asOf - since).TotalDays:F0} days — it may be gone");
         }
 
+        // A move-all names no item: what it carried is what the tracker believed was in the
+        // source. Anything there it never knew of stays unseen, and a target too full to take
+        // everything keeps some back without the log saying which.
+        if (arrivedBy == Ingest.LogIngestor.MoveAllMove)
+        {
+            score *= 0.8;
+            caveats.Add("moved with a move-all, whose log line names no item — placed from what the tracker knew was in the source");
+        }
+
         if (arrivedBy == "Drop")
         {
             score *= 0.3;
@@ -364,25 +523,15 @@ public sealed class HoldingResolver
         }
 
         // A game update played since this placement is the one thing observed to invalidate
-        // one: the server moves stored items and logs nothing. The ledger has already moved
-        // the item to where the player spawned after it, when the logs say where that was.
-        // Each update is weighed by how often the ledger's belief across it held; across
+        // one. A character reset clears the ledger, so nothing placed before one is still here;
+        // any other update is weighed by how often the ledger's belief across it held. Across
         // several, the least trustworthy one decides.
         var crossed = _updates.Where(u => u.At > since && u.At <= _asOf).ToList();
         if (crossed.Count > 0)
         {
-            movedByUpdate ??= ContainerMovedByUpdate(where);
-
-            // On a tie, the update that moved the item speaks for the rest: every update after
-            // it moved it again, so they say the same thing.
-            var worst = crossed
-                .OrderBy(u => _survival[u.Build].Factor)
-                .ThenBy(u => u.Build == movedByUpdate ? 0 : 1)
-                .First();
+            var worst = crossed.OrderBy(u => _survival[u.Build].Factor).First();
             score *= _survival[worst.Build].Factor;
-
-            if (movedByUpdate is { } moved) caveats.Add(MovedCaveat(moved, _survival[moved]));
-            if (worst.Build != movedByUpdate) caveats.Add(UpdateCaveat(worst, _survival[worst.Build], MovedThePlayer(worst)));
+            caveats.Add(UpdateCaveat(worst, _survival[worst.Build], MovedThePlayer(worst)));
         }
 
         var age = _asOf - since;
@@ -398,39 +547,26 @@ public sealed class HoldingResolver
         var chain = BuildChain(where, geid, since, caveats, ref score);
 
         return new ItemHolding(
-            geid, itemClass, quantity, chain, since, arrivedBy, score, ambiguous, caveats);
-    }
-
-    /// <summary>
-    /// The update that moved the container an item sits in, if one did: the item went with it.
-    /// </summary>
-    private int? ContainerMovedByUpdate(Holding where)
-    {
-        for (var hop = 0; hop < MaxChainDepth && where.Kind == InventoryKind.Container; hop++)
+            geid, itemClass, quantity, chain, since, arrivedBy, score, ambiguous, caveats)
         {
-            if (!_ledger.InstanceAt.TryGetValue(where.Key, out var outer)) return null;
-
-            var container = _ledger.NamedIn(outer, ClassOf(where.Key)).FirstOrDefault(i => i.Geid == where.Key);
-            if (container?.MovedByUpdate is { } build) return build;
-            where = outer;
-        }
-
-        return null;
+            Holder = where,
+            Origin = origin,
+        };
     }
-
-    private static string MovedCaveat(int build, UpdateSurvival record) => record.Verified
-        ? $"moved here by the game update to build {build}, which no log line records: after it, " +
-          $"{record.Survived} of {record.Checked} items checked were where the update had been assumed to put them"
-        : $"assumed moved here by the game update to build {build}, which no log line records — an earlier " +
-          "update moved every stored item checked to where the player first spawned after it";
 
     private static string UpdateCaveat(GameUpdate update, UpdateSurvival record, bool movedThePlayer) =>
         record.Verified
             ? $"placed before the game update to build {update.Build}, after which {record.Checked - record.Survived} " +
               $"of {record.Checked} items checked were not where the ledger had them"
-            : movedThePlayer || update.Spawn is null
-                ? $"placed before the game update to build {update.Build} — updates have been seen to move " +
-                  "stored items to wherever the player next spawns"
+            : update.CharacterReset
+                ? $"placed before the character reset of {update.ResetAt:yyyy-MM-dd} (game build {update.Build}), " +
+                  "which cleared everything held before it"
+            : update.Spawn is null
+                ? $"placed before the game update to build {update.Build}, which came without a character reset — " +
+                  "the logs do not say where the player spawned after it, and no later move has checked it"
+            : movedThePlayer
+                ? $"placed before the game update to build {update.Build}, which came without a character reset — " +
+                  "the player spawned somewhere new, and no later move has checked whether stored items stayed put"
             : update.LeftFrom is null
                 ? $"placed before the game update to build {update.Build}, which no later move has checked — the " +
                   "logs do not say where the player logged out before it, so nothing says whether it moved anything"
@@ -507,6 +643,21 @@ public sealed class HoldingResolver
                         : $"dropped at {PlaceLabel(key)}"));
                     return chain;
 
+                // The key says when the player died and where they were tracked at the time.
+                // The game listed the item, or the backpack or armour it is in, on the body, so
+                // where it is costs nothing; how long the body stays is never logged.
+                case InventoryKind.Corpse:
+                {
+                    var label = CorpseKey.TryParse(key, out var died, out var locationId) && locationId.Length > 0
+                        ? $"on your body at {PlaceLabel(locationId)}"
+                        : "on your body";
+                    caveats.Add(
+                        $"left on your body when you died{(died == default ? "" : $" on {died:yyyy-MM-dd HH:mm} UTC")}; " +
+                        "lost unless you loot it back, and the game removes a body after a while without logging it");
+                    chain.Add(new HoldingLink(kind, key, label));
+                    return chain;
+                }
+
                 // A later login no longer listed it on the player, and no line said where it
                 // went. The last time it was seen on the player is the only lead there is: the
                 // item's own arrival, or, inside a backpack, the backpack's.
@@ -526,7 +677,11 @@ public sealed class HoldingResolver
                     // A part on the item it belongs to. The attachment line that put it there is
                     // proof, so the hop costs nothing; it is shown so a visor reads as on its
                     // helmet rather than loose on the character.
-                    chain.Add(new HoldingLink(kind, key, $"on {parent.ItemClass}"));
+                    chain.Add(new HoldingLink(kind, key, $"on {parent.ItemClass}")
+                    {
+                        ItemClass = parent.ItemClass,
+                        LabelPrefix = "on ",
+                    });
                     if (!seen.Add(key))
                     {
                         caveats.Add("container nesting loops back on itself");
@@ -548,10 +703,15 @@ public sealed class HoldingResolver
                     // A ship's locker goes wherever the ship is flown, so it ends the chain on the
                     // ship rather than on the station it was last opened at. Its contents are as
                     // certain as any container's: the locker kept its geid and what was in it
-                    // through a store and a retrieve of the ship.
+                    // through a store and a retrieve of the ship. The link is keyed by the ship's
+                    // geid when the locker's own geid ties it to one, so a claimed ship's old
+                    // lockers stay apart from the new ship's; else by the class the locker names.
                     if (ShipStorage.TryShipClass(info?.ClassName, out var shipClass))
                     {
-                        chain.Add(new HoldingLink(InventoryKind.Ship, shipClass, $"in your {ShipLabel(shipClass)}"));
+                        var shipKey = _fleet.OwnerOf(key, shipClass)?.Geid.ToString(CultureInfo.InvariantCulture) ?? shipClass;
+                        // A claimed ship's lockers are kept as history; say so wherever it shows.
+                        var shipLabel = IsShipReplaced(shipKey) ? $"{ShipLabel(shipKey)}, since replaced" : ShipLabel(shipKey);
+                        chain.Add(new HoldingLink(InventoryKind.Ship, shipKey, $"in your {shipLabel}"));
                         return chain;
                     }
 
@@ -565,7 +725,7 @@ public sealed class HoldingResolver
                     // the reliable signal, since apparel is used for nested storage far more
                     // often than it is seen worn — with an attachment sighting as a backstop.
                     var worn = IsApparel(info?.ClassName) || _wornContainers.Contains(key);
-                    if (!worn) chain.Add(new HoldingLink(kind, key, label));
+                    if (!worn) chain.Add(new HoldingLink(kind, key, label) { ItemClass = info?.ClassName });
                     else passedWorn = true;
 
                     // A container that contains itself would loop forever.
@@ -672,7 +832,7 @@ public sealed class HoldingResolver
         using var cmd = cn.CreateCommand();
         cmd.CommandText = """
             SELECT id, ts, move_type, item_class, item_geid, amount,
-                   src_kind, src_key, tgt_kind, tgt_key, tgt_raw, result, action
+                   src_kind, src_key, tgt_kind, tgt_key, tgt_raw, result, action, price
             FROM move
             ORDER BY ts, id
             """;
@@ -694,7 +854,8 @@ public sealed class HoldingResolver
                 r.GetString(9),
                 r.GetString(10),
                 r.IsDBNull(11) ? null : r.GetString(11),
-                r.IsDBNull(12) ? null : r.GetString(12)));
+                r.IsDBNull(12) ? null : r.GetString(12),
+                r.IsDBNull(13) ? null : (decimal)r.GetDouble(13)));
         }
         return rows;
     }
@@ -718,7 +879,8 @@ public sealed class HoldingResolver
     /// Each sighting puts its item on the player at that moment. Each listing — everything
     /// sighted from a body line on, within <see cref="EnumerationSpread"/> — is authoritative
     /// for the whole body: what the ledger had on the player before it and it leaves out is
-    /// no longer there. The login placeholder set is never read: it is not the player's.
+    /// no longer there. The login placeholder set is never read: it is not the player's. Nor
+    /// is the character itself (<see cref="AttachmentSeen.IsCharacterPort"/>).
     /// </para>
     /// </summary>
     private static (List<LedgerReplay.WornSighting> Worn, List<LedgerReplay.BodyEnumeration> Enumerations)
@@ -766,7 +928,9 @@ public sealed class HoldingResolver
                 listed.Select(w => w.ItemClass).ToHashSet(StringComparer.Ordinal)));
         }
 
-        return (rows.Select(x => x.Sighting).ToList(), enumerations);
+        // The character's own parts still count above (the body line is what dates a listing)
+        // but are never handed on as something worn: they are not items the player owns.
+        return (rows.Where(x => !AttachmentSeen.IsCharacterPort(x.Port)).Select(x => x.Sighting).ToList(), enumerations);
     }
 
     /// <summary>
@@ -851,13 +1015,19 @@ public sealed class HoldingResolver
     /// <summary>
     /// Each build's first appearance, keeping only builds newer than every one before — a
     /// rotated backup ingested late must not read as a downgrade followed by an update — with
-    /// the first place the player arrived at in that build.
+    /// the first place the player arrived at in that build, and whether they had to recreate
+    /// their character before getting there. Also the newest build played at all.
+    /// <para>
+    /// A reset counts for the update only when it comes before the build's first spawn: that is
+    /// where a patch puts it. One the player asks for later in a build has no update to hang
+    /// off, and is not tracked.
+    /// </para>
     /// </summary>
-    private static List<GameUpdate> LoadUpdates(SqliteConnection cn)
+    private static (List<GameUpdate> Updates, int? LatestBuild) LoadUpdates(SqliteConnection cn)
     {
         using var cmd = cn.CreateCommand();
         cmd.CommandText = """
-            SELECT build, COALESCE(first_ts, last_line_ts) AS since, first_loc_id, cur_loc_id
+            SELECT build, COALESCE(first_ts, last_line_ts) AS since, first_loc_id, cur_loc_id, char_reset_at
             FROM session
             WHERE build IS NOT NULL AND COALESCE(first_ts, last_line_ts) IS NOT NULL
             ORDER BY since
@@ -865,7 +1035,9 @@ public sealed class HoldingResolver
 
         var firstPlayed = new List<(int Build, DateTimeOffset At, string? LeftFrom)>();
         var spawn = new Dictionary<int, string>();
+        var reset = new Dictionary<int, DateTimeOffset>();
         string? lastSeen = null;
+        int? latest = null;
         using (var r = cmd.ExecuteReader())
         {
             while (r.Read())
@@ -876,10 +1048,18 @@ public sealed class HoldingResolver
                     firstPlayed.Add((build, DateTimeOffset.Parse(r.GetString(1), CultureInfo.InvariantCulture), lastSeen));
                 }
 
+                // Before this session's own spawn is taken: a reset session reaches its first
+                // location only after the creator, so the build has no spawn yet when it is read.
+                if (!r.IsDBNull(4) && !spawn.ContainsKey(build))
+                {
+                    reset.TryAdd(build, DateTimeOffset.Parse(r.GetString(4), CultureInfo.InvariantCulture));
+                }
+
                 // A session that never reached a location — a crash at the menu, say — says
                 // nothing; the build's next one still spawned after the update.
                 if (!r.IsDBNull(2)) spawn.TryAdd(build, r.GetString(2));
                 if (!r.IsDBNull(3)) lastSeen = r.GetString(3);
+                latest = build;
             }
         }
 
@@ -889,13 +1069,15 @@ public sealed class HoldingResolver
         {
             if (newest is not null && build > newest)
             {
-                updates.Add(new GameUpdate(at, build, spawn.GetValueOrDefault(build), leftFrom));
+                updates.Add(new GameUpdate(
+                    at, build, spawn.GetValueOrDefault(build), leftFrom,
+                    reset.TryGetValue(build, out var resetAt) ? resetAt : null));
             }
 
             if (newest is null || build > newest) newest = build;
         }
 
-        return updates;
+        return (updates, latest);
     }
 
     private static InventoryKind ParseKind(string s) =>

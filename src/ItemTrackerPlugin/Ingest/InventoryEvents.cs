@@ -35,7 +35,8 @@ public sealed record ItemMoved(
     string ItemClass,
     string? ItemGeid,
     int Amount,
-    string? Action = null) : InventoryEvent(Timestamp);
+    string? Action = null,
+    decimal? Price = null) : InventoryEvent(Timestamp);
 
 /// <summary>
 /// <c>&lt;Add Inventory Management Move&gt; New request[N] ...</c>.
@@ -68,6 +69,9 @@ public sealed record MoveRequested(
 /// correctly, so a batch is only trusted for the non-Store types it is actually observed on.
 /// </para>
 /// </summary>
+/// <param name="Caller">Null when the game cut the line short before it.</param>
+/// <param name="ListCut">The game cut the line inside the class list: the items after the cut
+/// moved too, but the log never names them.</param>
 public sealed record MoveBatchRequested(
     DateTimeOffset Timestamp,
     int RequestNo,
@@ -75,7 +79,8 @@ public sealed record MoveBatchRequested(
     InventoryRef Source,
     InventoryRef Target,
     IReadOnlyList<string> ItemClasses,
-    string Caller) : InventoryEvent(Timestamp);
+    string? Caller,
+    bool ListCut = false) : InventoryEvent(Timestamp);
 
 /// <summary>Outcome for a request, from either of the two "complete" events.</summary>
 public sealed record MoveCompleted(
@@ -152,6 +157,35 @@ public sealed record AttachmentSeen(
 
     public bool IsPart => IsPartPort(Port);
 
+    /// <summary>
+    /// Ports that hold the character itself rather than an item the player owns: the body and
+    /// what the character creator sets on it (head, hair, beard, brows, lashes, eyes, eye
+    /// detail, teeth, scalp, ear piercings), and the gear built into every character — the
+    /// mobiGlas and its screen, the HUD lens, the radar. All of them come in every enumeration
+    /// of the body and never in a move line: none can be stored, dropped or traded.
+    /// <para>
+    /// <c>Hat_ItemPort</c> and <c>Eye_Accessories_ItemPort</c> are left out on purpose: a mask or
+    /// a pair of glasses there is a real item, bought and moved like any other.
+    /// </para>
+    /// <para>
+    /// <c>universal_necksock_undersuit</c> is the neck seal that comes with every undersuit. It
+    /// is listed with the body, never in a move line, so it is not an item of its own either.
+    /// It cannot be read as a part of the undersuit instead: in the enumeration it comes after
+    /// the helmet and its visor, not after the undersuit, so it would be put on the helmet.
+    /// </para>
+    /// </summary>
+    private static readonly HashSet<string> CharacterPorts = new(StringComparer.Ordinal)
+    {
+        "Body_ItemPort", "Head_ItemPort", "Hair_ItemPort", "Beard_ItemPort", "Eyebrow_ItemPort",
+        "Eyelashes_ItemPort", "Eyes_ItemPort", "Eyedetail_ItemPort", "Teeth_ItemPort",
+        "Universal_Scalp_ItemPort", "Piercings_L_Ear_ItemPort", "Piercings_R_Ear_ItemPort",
+        "mobiglas_attach", "mobiglas_screen_attach", "legacy_mobiglas_screen_attach",
+        "Lens_ItemPort", "radar", "universal_necksock_undersuit",
+    };
+
+    /// <summary>Whether a port holds part of the character rather than an item the player owns.</summary>
+    public static bool IsCharacterPort(string port) => CharacterPorts.Contains(port);
+
     public bool IsPersistent => Status == Persistent;
 
     /// <summary>
@@ -216,7 +250,21 @@ public sealed record ContainerCapacitySeen(
 /// event in its own right — the ingestor carries it so that opening a container can be
 /// pinned to a place.
 /// </summary>
-public sealed record PlayerLocation(string LocationId, DateTimeOffset Since);
+/// <param name="LandingId">
+/// The landing zone the location sits in, when the game gave one: the station or city as a
+/// whole. Inside a shop the location is the shop's own zone (392070389, a pharmacy in Area18),
+/// while the landing zone stays the city's (2273540638), whose station inventory is where a
+/// purchase is delivered.
+/// </param>
+public sealed record PlayerLocation(string LocationId, DateTimeOffset Since, string? LandingId = null)
+{
+    /// <summary>
+    /// The station inventory a kiosk purchase is delivered to: the landing zone's. Both purchases
+    /// in the logs made while the two differed (2026-08-14 at a rest stop, 2026-11-21 in Area18)
+    /// were next taken out of the landing zone's inventory.
+    /// </summary>
+    public string DeliveryId => LandingId ?? LocationId;
+}
 
 /// <summary>
 /// <c>&lt;Update Inventory Location&gt;</c>. The ids here are numeric only; the human

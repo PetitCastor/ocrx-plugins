@@ -71,10 +71,12 @@ frame shows; this one bounds the interval.
 <CEntityComponentShopUIProvider::RmShopFlowResponse> Received ShopFlowResponse - playerId[..] shopId[..] shopName[..] kioskId[..] kioskState[BuyRequestProcessing] result[Success] type[Buying]
 ```
 
-Present in the August 2026 backups (two buys, 2026-08-09 and 2026-08-14), absent from the current
-build's log. Stored as `shop_buy` (`ref` = shop, `detail` = `item xN @ price`, price omitted when unreadable) and `shop_flow`
-(`detail` = `type: result (state)`). The buy does not say which inventory the item lands in, so it
-does not feed the ledger.
+Present in the August 2026 backups (two buys, 2026-08-09 and 2026-08-14) and in later builds.
+Parsed once, as `ShopItemBought` and `ShopBuyAnswered` (ported from the standalone tracker), which
+feed the ledger: the buy is a move into the station inventory the player stands in (see
+`sc-item-movement.md`). Each line is also stored as a signal: `shop_buy` (`ref` = shop,
+`detail` = `item xN @ price`, price omitted when unreadable) and `shop_flow` (`detail` =
+`Buying: result (state)`). Only `type[Buying]` answers are read.
 
 **`SShopCommoditySellRequest` does not appear** in any log in `E:\Games\StarCitizen\LIVE`
 (`Game.log` and all 95 backups). Not implemented; if a build writes it, add the pattern next to

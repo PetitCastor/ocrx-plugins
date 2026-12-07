@@ -44,6 +44,49 @@ public sealed class TrackerOptionsTests : IDisposable
         Directory.Delete(_dir, recursive: true);
     }
 
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("2026-10-10", true)]
+    [InlineData("2026-11-10", false)]
+    [InlineData("2026-11-15", false)]
+    public async Task A_character_reset_moves_an_earlier_wipe_date_to_its_day(string? wipeDate, bool moves)
+    {
+        var configPath = Path.Combine(_dir, "settings.json");
+        var before = wipeDate is null
+            ? (DateTimeOffset?)null
+            : new DateTimeOffset(DateTime.Parse(wipeDate, System.Globalization.CultureInfo.InvariantCulture), TimeSpan.Zero);
+        new AppConfig { LogDir = _options.LogDir, InceptionDate = before, Theme = "dark" }.Save(configPath);
+        _options.InceptionDate = before;
+        var resetAt = new DateTimeOffset(2026, 11, 10, 18, 45, 0, TimeSpan.Zero);
+        var resetDay = new DateTimeOffset(2026, 11, 10, 0, 0, 0, TimeSpan.Zero);
+
+        var moved = await _options.FollowCharacterResetAsync(resetAt, configPath);
+
+        var expected = moves ? resetDay : before;
+        var saved = AppConfig.Load(configPath);
+        Assert.Equal(
+            (moves, expected, expected, "dark"),
+            (moved, _options.InceptionDate, saved.InceptionDate, saved.Theme));
+    }
+
+    [Fact]
+    public async Task A_character_reset_writes_the_settings_file_the_options_came_from()
+    {
+        // A replay host loads its options from a throwaway data root; following a reset in the
+        // replayed corpus must write there, never to the user's real settings.json.
+        var configPath = Path.Combine(_dir, "replay", "settings.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(configPath)!);
+        new AppConfig { LogDir = _options.LogDir }.Save(configPath);
+        var options = TrackerOptions.Load(configPath);
+        var followed = 0;
+        options.InceptionDateFollowed += () => followed++;
+
+        var moved = await options.FollowCharacterResetAsync(new DateTimeOffset(2026, 11, 10, 18, 45, 0, TimeSpan.Zero));
+
+        var day = new DateTimeOffset(2026, 11, 10, 0, 0, 0, TimeSpan.Zero);
+        Assert.Equal((true, 1, (DateTimeOffset?)day), (moved, followed, AppConfig.Load(configPath).InceptionDate));
+    }
+
     [Fact]
     public async Task Concurrent_source_applications_keep_config_source_parser_and_diagnostics_together()
     {

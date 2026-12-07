@@ -12,7 +12,14 @@ namespace ItemTrackerPlugin.App;
 public sealed record NamedHolding(ItemHolding Holding, ResolvedName Name)
 {
     public string Display => Name.Display;
+
+    /// <summary>
+    /// Where the item is, with any box or item on the way named as the item column names it.
+    /// Defaults to the resolver's raw-class text for holdings built without a catalogue.
+    /// </summary>
+    public string Where { get; init; } = Holding.Where;
     public string ClassName => Holding.ItemClass;
+    public ItemCategory Category => ItemCategories.Of(Name.Item?.TypeLabel, Holding.ItemClass);
 }
 
 /// <summary>
@@ -82,7 +89,10 @@ public sealed class TrackerState(
             afterResolverLoaded?.Invoke();
             var resolved = resolver.ResolveAll();
             var holdings = resolved
-                .Select(h => new NamedHolding(h, names.Resolve(h.ItemClass)))
+                .Select(h => new NamedHolding(h, names.Resolve(h.ItemClass))
+                {
+                    Where = h.WhereNamed(c => names.Resolve(c).Display),
+                })
                 .ToList();
 
             var reconciliation = Reconcile(logDir, resolver, resolved);

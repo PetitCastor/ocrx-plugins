@@ -27,6 +27,43 @@ public class ItemHoldingTests
         Assert.True(holding.IsAtStation);
     }
 
+    [Fact]
+    public void Where_named_shows_the_item_a_part_is_on_by_its_name()
+    {
+        // A magazine in a rifle: the resolver only knows the rifle's class.
+        var holding = At(
+            new HoldingLink(InventoryKind.Container, "rifle1", "on behr_rifle_ballistic_03_tint03")
+            {
+                ItemClass = "behr_rifle_ballistic_03_tint03",
+                LabelPrefix = "on ",
+            },
+            new HoldingLink(InventoryKind.Container, "box1", "cds_storage_box_2scu") { ItemClass = "cds_storage_box_2scu" },
+            new HoldingLink(InventoryKind.Location, "loc1", "Area18 — ArcCorp (Stanton)"));
+
+        var names = new Dictionary<string, string>
+        {
+            ["behr_rifle_ballistic_03_tint03"] = "CQ7 \"Infantry\" Rifle",
+            ["cds_storage_box_2scu"] = "2 SCU Storage Box",
+        };
+
+        Assert.Equal(
+            "on CQ7 \"Infantry\" Rifle → 2 SCU Storage Box → Area18 — ArcCorp (Stanton)",
+            holding.WhereNamed(c => names[c]));
+        Assert.Equal(
+            "on behr_rifle_ballistic_03_tint03 → cds_storage_box_2scu → Area18 — ArcCorp (Stanton)",
+            holding.Where);
+    }
+
+    [Fact]
+    public void Where_named_leaves_a_link_without_an_item_class_as_it_is()
+    {
+        var holding = At(
+            new HoldingLink(InventoryKind.Container, "box1", "2 SCU box"),
+            new HoldingLink(InventoryKind.Location, "loc1", "Area18"));
+
+        Assert.Equal("2 SCU box → Area18", holding.WhereNamed(_ => throw new InvalidOperationException()));
+    }
+
     [Theory]
     [InlineData(InventoryKind.Equipped)]
     [InlineData(InventoryKind.Container)]
@@ -191,7 +228,6 @@ public class ItemHoldingTests
     private const string OtherPlace = "2000000002";
     private const string DuplicateCaveat = "we saw this arrive but never saw where it came from";
     private const string UnconfirmedCaveat = "the game never confirmed the move";
-    private const string MovedByUpdateCaveat = "assumed moved here by the game update to build 200";
 
     private static readonly DateTimeOffset ProvenanceAsOf = DateTimeOffset.Parse("2026-07-16T13:00:00Z");
 
@@ -215,19 +251,22 @@ public class ItemHoldingTests
         }
     }
 
+    /// <param name="reset">The player recreated their character before spawning: a character reset at <paramref name="firstTs"/>.</param>
     private static void AddSession(
-        TrackerDb db, string path, int? build = null, string? firstTs = null, string? location = null)
+        TrackerDb db, string path, int? build = null, string? firstTs = null, string? location = null,
+        bool reset = false)
     {
         using var connection = db.Open();
         using var command = connection.CreateCommand();
         command.CommandText = """
-            INSERT INTO session(path, first_ts, last_ts, byte_offset, complete, build, first_loc_id, cur_loc_id)
-            VALUES($path, $first, NULL, 0, 1, $build, $location, $location);
+            INSERT INTO session(path, first_ts, last_ts, byte_offset, complete, build, first_loc_id, cur_loc_id, char_reset_at)
+            VALUES($path, $first, NULL, 0, 1, $build, $location, $location, $reset);
             """;
         command.Parameters.AddWithValue("$path", path);
         command.Parameters.AddWithValue("$first", (object?)firstTs ?? DBNull.Value);
         command.Parameters.AddWithValue("$build", (object?)build ?? DBNull.Value);
         command.Parameters.AddWithValue("$location", (object?)location ?? DBNull.Value);
+        command.Parameters.AddWithValue("$reset", reset ? firstTs : DBNull.Value);
         command.ExecuteNonQuery();
     }
 
@@ -367,14 +406,14 @@ public class ItemHoldingTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void Units_an_update_moved_keep_its_caveat_after_later_arrivals_join_them(bool arrivalAfterUpdate)
+    public void Only_what_arrives_after_a_reset_is_held(bool arrivalAfterUpdate)
     {
-        // Build 200 starts at 12:30 with the player spawning at another station than the one they
-        // logged out at, so the update is assumed to have moved the three units stored there.
+        // Build 200 starts at 12:30 with a character reset, which clears the three units stored
+        // before it. Only an arrival after the reset is left, with nothing to say about the reset.
         WithProvenanceDb(db =>
         {
             AddSession(db, ProvenanceLog, build: 100, firstTs: "2026-07-16T12:00:00+00:00", location: OtherPlace);
-            AddSession(db, "provenance-2.log", build: 200, firstTs: "2026-07-16T12:30:00+00:00", location: StackStation);
+            AddSession(db, "provenance-2.log", build: 200, firstTs: "2026-07-16T12:30:00+00:00", location: StackStation, reset: true);
             AddProvenanceMove(db, 1, null, 5, "Invalid", "", "Container", SeedCrate);
             AddProvenanceMove(db, 2, null, 3, "Container", SeedCrate, "Location", OtherPlace);
             if (arrivalAfterUpdate)
@@ -383,13 +422,31 @@ public class ItemHoldingTests
             }
 
             var rows = RowsAt(db, StackStation);
-            var moved = UnnamedUnits(rows, MovedByUpdateCaveat, flagged: true);
-            var arrived = UnnamedUnits(rows, MovedByUpdateCaveat, flagged: false);
-            var expectedArrived = arrivalAfterUpdate ? 2 : 0;
-            Assert.True(
-                moved == 3 && arrived == expectedArrived,
-                $"Expected 3 units moved by the update and {expectedArrived} arrived after it; got {moved} and " +
-                $"{arrived}: {Describe(rows)}");
+            Assert.Equal(arrivalAfterUpdate ? 2 : 0, rows.Sum(r => r.Quantity));
+            Assert.Empty(RowsAt(db, OtherPlace));
+            Assert.DoesNotContain(rows, r => r.Caveats.Any(c => c.Contains("character reset")));
+        });
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_character_reset_drops_the_history_of_what_it_kept(bool reset)
+    {
+        // The same item moves before build 200 and again after it. Only a character reset at
+        // 12:30 starts its history over; a plain update keeps both moves.
+        WithProvenanceDb(db =>
+        {
+            AddSession(db, ProvenanceLog, build: 100, firstTs: "2026-07-16T12:00:00+00:00", location: OtherPlace);
+            AddSession(db, "provenance-2.log", build: 200, firstTs: "2026-07-16T12:30:00+00:00", location: StackStation, reset: reset);
+            AddProvenanceMove(db, 2, "KEPT-1", 1, "Invalid", "", "Location", OtherPlace);
+            AddProvenanceMove(db, 40, "KEPT-1", 1, "Location", OtherPlace, "Location", StackStation);
+
+            var history = HoldingResolver.Load(db, ProvenanceAsOf).History("KEPT-1");
+
+            Assert.Equal(
+                reset ? new[] { "2026-07-16T12:40" } : new[] { "2026-07-16T12:02", "2026-07-16T12:40" },
+                history.Select(m => m.Timestamp.UtcDateTime.ToString("yyyy-MM-ddTHH:mm")).ToArray());
         });
     }
 
@@ -806,9 +863,7 @@ public class ItemHoldingTests
         ("last picked up in hand to use", "Carried"),
         ("dropped on the floor", "Dropped"),
         ("food, drink and medical items are used up without a log line, and this one has not moved in 31 days", "UsedUp31"),
-        ("assumed moved here by the game update to build 200", "MovedBy200"),
-        ("assumed moved here by the game update to build 300", "MovedBy300"),
-        ("placed before the game update to build 200 — updates have been seen to move stored items", "Crossed200Spawned"),
+        ("placed before the game update to build 200, which came without a character reset — the player spawned somewhere new", "Crossed200Spawned"),
         ("placed before the game update to build 200, which no later move has checked — the player picked up", "Crossed200Resumed"),
         ("last seen 31 days ago", "Age31"),
         ("this station's id was never paired with a name", "UnnamedStation"),
@@ -1046,56 +1101,176 @@ public class ItemHoldingTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void Units_already_where_the_player_spawned_are_not_said_to_be_moved_by_the_update(bool tenWhereThePlayerSpawns)
+    public void A_reset_clears_units_already_where_the_player_spawned(bool tenWhereThePlayerSpawns)
     {
-        // HoldingResolver.cs:348 and :349. Build 200 at 12:30 sends the player from OtherPlace to
-        // StackStation. Before L05 the merged stack took the update's build for all thirteen:
-        // x13 0.350 Low "assumed moved here by the game update to build 200". The ten that were
-        // already there now say they were placed before an update that moves what is stored; the
-        // score is the same (x0.5, the update is unverified). In the control all thirteen moved.
+        // Build 200 at 12:30 comes with a character reset, and the player picks StackStation as
+        // home after logging out at OtherPlace. Units already at the new home are cleared like any
+        // other: the reset starts the player over wherever their items were.
         WithProvenanceDb(db =>
         {
             AddSession(db, ProvenanceLog, build: 100, firstTs: "2026-07-16T12:00:00+00:00", location: OtherPlace);
-            AddSession(db, "provenance-2.log", build: 200, firstTs: "2026-07-16T12:30:00+00:00", location: StackStation);
+            AddSession(db, "provenance-2.log", build: 200, firstTs: "2026-07-16T12:30:00+00:00", location: StackStation, reset: true);
             StoreAroundAnUpdate(db, tenWhereThePlayerSpawns);
 
-            var rows = UnnamedRows(db, Magazine, ProvenanceAsOf, h => h.Root?.Key == StackStation);
-
-            Assert.Equal(
-                tenWhereThePlayerSpawns
-                    ? "x3 0.350 Low Move 2026-07-16 12:03 [MovedBy200, UnnamedStation] | " +
-                      "x10 0.350 Low Move 2026-07-16 12:02 [Crossed200Spawned, UnnamedStation]"
-                    : "x13 0.350 Low Move 2026-07-16 12:03 [MovedBy200, UnnamedStation]",
-                Characterise(rows));
+            Assert.Empty(UnnamedRows(db, Magazine, ProvenanceAsOf, _ => true));
         });
     }
 
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void Of_two_updates_crossed_alike_each_group_is_described_by_its_own(bool tenWhereThePlayerSpawns)
+    public void A_reset_after_an_update_without_one_still_clears_everything(bool tenWhereThePlayerSpawns)
     {
-        // HoldingResolver.cs:344 (and :348, :349). Build 200 at 12:30 resumes where the player
-        // logged out; build 300 at 12:50 sends them from OtherPlace to StackStation. Both updates
-        // are unverified (x0.5), so on a tie the update that moved a group speaks for it. Before
-        // L05 the merged stack took build 300 for all thirteen: x13 0.350 Low "assumed moved here
-        // by the game update to build 300". The ten that were already there were moved by
-        // neither: the first update they crossed, the resumed one, describes them.
+        // Build 200 at 12:30 resumes where the player logged out; build 300 at 12:50 comes with a
+        // character reset and StackStation as the new home. The reset clears every group, whatever
+        // the earlier update did.
         WithProvenanceDb(db =>
         {
             AddSession(db, ProvenanceLog, build: 100, firstTs: "2026-07-16T12:00:00+00:00", location: OtherPlace);
             AddSession(db, "provenance-2.log", build: 200, firstTs: "2026-07-16T12:30:00+00:00", location: OtherPlace);
-            AddSession(db, "provenance-3.log", build: 300, firstTs: "2026-07-16T12:50:00+00:00", location: StackStation);
+            AddSession(db, "provenance-3.log", build: 300, firstTs: "2026-07-16T12:50:00+00:00", location: StackStation, reset: true);
             StoreAroundAnUpdate(db, tenWhereThePlayerSpawns);
 
-            var rows = UnnamedRows(db, Magazine, ProvenanceAsOf, h => h.Root?.Key == StackStation);
+            Assert.Empty(UnnamedRows(db, Magazine, ProvenanceAsOf, _ => true));
+        });
+    }
 
-            Assert.Equal(
-                tenWhereThePlayerSpawns
-                    ? "x3 0.350 Low Move 2026-07-16 12:03 [MovedBy300, UnnamedStation] | " +
-                      "x10 0.350 Low Move 2026-07-16 12:02 [Crossed200Resumed, UnnamedStation]"
-                    : "x13 0.350 Low Move 2026-07-16 12:03 [MovedBy300, UnnamedStation]",
-                Characterise(rows));
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_reset_leaves_nothing_stored_dropped_or_in_a_ship(bool reset)
+    {
+        // Build 200 at 12:30, with or without a character reset. Before it: one magazine stored at
+        // OtherPlace, one in a Shiv's locker, one dropped. The reset clears all three. Without one,
+        // everything stays where it was, dated by its own move.
+        const string locker = "876737713105";
+        WithProvenanceDb(db =>
+        {
+            AddSession(db, ProvenanceLog, build: 100, firstTs: "2026-07-16T12:00:00+00:00", location: OtherPlace);
+            AddSession(db, "provenance-2.log", build: 200, firstTs: "2026-07-16T12:30:00+00:00", location: StackStation, reset: reset);
+            using (var connection = db.Open())
+            using (var command = connection.CreateCommand())
+            {
+                command.CommandText = "INSERT INTO container_class(geid, class_name) VALUES($g, 'PersonalStorage_GLSN_Shiv-000')";
+                command.Parameters.AddWithValue("$g", locker);
+                command.ExecuteNonQuery();
+            }
+
+            AddArrivalAt(db, 1, "2026-07-16T12:01:00+00:00", Magazine, 1, "Invalid", "", "Location", OtherPlace, geid: "100000000001");
+            AddArrivalAt(db, 2, "2026-07-16T12:02:00+00:00", Magazine, 1, "Invalid", "", "Container", locker, geid: "100000000002");
+            AddArrivalAt(db, 3, "2026-07-16T12:03:00+00:00", Magazine, 1, "Location", OtherPlace, "World", OtherPlace,
+                moveType: "Drop", geid: "100000000003");
+
+            var rows = HoldingResolver.Load(db, ProvenanceAsOf).ResolveAll().Where(h => h.ItemClass == Magazine).ToList();
+
+            if (reset)
+            {
+                Assert.Empty(rows);
+            }
+            else
+            {
+                Assert.Equal(3, rows.Count);
+                Assert.Single(rows, h => h.IsInShip);
+                Assert.Single(rows, h => h.IsDropped);
+                var stored = Assert.Single(rows, h => h.IsAtStation);
+                Assert.Equal(OtherPlace, stored.Root?.Key);
+                Assert.Equal(DateTimeOffset.Parse("2026-07-16T12:01:00Z"), stored.LastMove);
+            }
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_template_locker_is_in_the_ship_its_geid_sits_above(bool claimedSince)
+    {
+        // The Asgard's locker names no ship (PersonalStorage_Template-001, 2026-11-21); it sits
+        // 348 above the Asgard's own geid. A newer Asgard called out later means this one was
+        // claimed: its lockers stay listed, as history.
+        const string locker = "947187047749";
+        const string asgard = "947187047401";
+        WithProvenanceDb(db =>
+        {
+            AddSession(db, ProvenanceLog, build: 100, firstTs: "2026-07-16T12:00:00+00:00", location: OtherPlace);
+            using (var connection = db.Open())
+            using (var command = connection.CreateCommand())
+            {
+                command.CommandText = """
+                    INSERT INTO container_class(geid, class_name) VALUES($l, 'PersonalStorage_Template-001');
+                    INSERT INTO vehicle(geid, class_name, last_seen, retrieved_ts, retrieved_loc_id)
+                    VALUES($a, 'ANVL_Asgard', '2026-07-16T12:05:00+00:00', '2026-07-16T12:00:30+00:00', $p);
+                    """;
+                if (claimedSince)
+                {
+                    command.CommandText += """
+                        INSERT INTO vehicle(geid, class_name, last_seen, retrieved_ts, retrieved_loc_id)
+                        VALUES('948000000000', 'ANVL_Asgard', '2026-07-16T12:20:00+00:00', '2026-07-16T12:20:00+00:00', $p);
+                        """;
+                }
+                command.Parameters.AddWithValue("$l", locker);
+                command.Parameters.AddWithValue("$a", asgard);
+                command.Parameters.AddWithValue("$p", OtherPlace);
+                command.ExecuteNonQuery();
+            }
+
+            AddArrivalAt(db, 1, "2026-07-16T12:02:00+00:00", Magazine, 7, "Invalid", "", "Container", locker);
+
+            var resolver = HoldingResolver.Load(db, ProvenanceAsOf);
+            var row = Assert.Single(resolver.ResolveAll(), h => h.ItemClass == Magazine);
+
+            Assert.True(row.IsInShip);
+            Assert.Equal(asgard, row.Root?.Key);
+            Assert.Equal("ANVL_Asgard", resolver.ShipLabel(asgard));
+            Assert.Equal(DateTimeOffset.Parse("2026-07-16T12:00:30Z"), resolver.LastRetrieved(asgard)?.At);
+            Assert.Equal(claimedSince, resolver.IsShipReplaced(asgard));
+            Assert.Equal(DateTimeOffset.Parse("2026-07-16T12:05:00Z"), resolver.ShipLastSeen(asgard));
+        });
+    }
+
+    [Fact]
+    public void A_claimed_ships_lockers_stay_apart_from_the_new_ships()
+    {
+        // Two Asgards, the second called out after the first was claimed. Each locker sits 348
+        // above its own ship. What was in the old one is kept as history, under its own ship.
+        const string oldShip = "947187047401", oldLocker = "947187047749";
+        const string newShip = "948000000000", newLocker = "948000000348";
+        WithProvenanceDb(db =>
+        {
+            AddSession(db, ProvenanceLog, build: 100, firstTs: "2026-07-16T12:00:00+00:00", location: OtherPlace);
+            using (var connection = db.Open())
+            using (var command = connection.CreateCommand())
+            {
+                command.CommandText = """
+                    INSERT INTO container_class(geid, class_name) VALUES($ol, 'PersonalStorage_Template-001');
+                    INSERT INTO container_class(geid, class_name) VALUES($nl, 'PersonalStorage_Template-001');
+                    INSERT INTO vehicle(geid, class_name, last_seen, retrieved_ts, retrieved_loc_id)
+                    VALUES($os, 'ANVL_Asgard', '2026-07-16T12:05:00+00:00', '2026-07-16T12:00:30+00:00', $p);
+                    INSERT INTO vehicle(geid, class_name, last_seen, retrieved_ts, retrieved_loc_id)
+                    VALUES($ns, 'ANVL_Asgard', '2026-07-16T12:20:00+00:00', '2026-07-16T12:10:00+00:00', $p);
+                    """;
+                command.Parameters.AddWithValue("$ol", oldLocker);
+                command.Parameters.AddWithValue("$nl", newLocker);
+                command.Parameters.AddWithValue("$os", oldShip);
+                command.Parameters.AddWithValue("$ns", newShip);
+                command.Parameters.AddWithValue("$p", OtherPlace);
+                command.ExecuteNonQuery();
+            }
+
+            AddArrivalAt(db, 1, "2026-07-16T12:02:00+00:00", Magazine, 7, "Invalid", "", "Container", oldLocker);
+            AddArrivalAt(db, 2, "2026-07-16T12:12:00+00:00", Magazine, 3, "Invalid", "", "Container", newLocker);
+
+            var resolver = HoldingResolver.Load(db, ProvenanceAsOf);
+            var rows = resolver.ResolveAll().Where(h => h.ItemClass == Magazine).ToList();
+
+            Assert.All(rows, h => Assert.True(h.IsInShip));
+            var old = Assert.Single(rows, h => h.Root?.Key == oldShip);
+            var current = Assert.Single(rows, h => h.Root?.Key == newShip);
+            Assert.Equal(7, old.Quantity);
+            Assert.Equal(3, current.Quantity);
+            Assert.True(resolver.IsShipReplaced(oldShip));
+            Assert.False(resolver.IsShipReplaced(newShip));
+            Assert.Contains("since replaced", old.Where);
+            Assert.DoesNotContain("since replaced", current.Where);
         });
     }
 
