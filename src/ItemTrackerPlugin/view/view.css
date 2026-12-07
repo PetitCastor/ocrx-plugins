@@ -118,7 +118,7 @@ body {
 .item-on { background: var(--surface-2); }
 .item-button {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   gap: 10px;
   align-items: center;
   width: 100%;
@@ -142,3 +142,32 @@ body {
 .facts dt { color: var(--text-dim); }
 .facts dd { margin: 0; overflow-wrap: anywhere; }
 .moves, .caveats { margin: 0; padding-left: 18px; font-size: 13px; }
+
+/* Quick filters: categories and Bought, over the list. */
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip {
+  font: inherit;
+  font-size: 12px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px 10px;
+  cursor: pointer;
+}
+.chip-on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.chip-count { margin-left: 6px; opacity: 0.75; }
+
+.tag { font-size: 11px; border: 1px solid var(--border); border-radius: 4px; padding: 0 5px; color: var(--text-dim); }
+.tag-bought { color: var(--accent); border-color: currentColor; }
+
+.history { margin: 14px 0 2px; font-size: 15px; }
+
+/* A character reset, said once until closed. */
+.notice { flex: none; background: var(--surface); border: 1px solid var(--accent); border-radius: 8px; padding: 8px 12px; margin-bottom: 10px; }
+.notice-title { margin: 0 0 4px; font-size: 15px; }
+.notice p { margin: 4px 0; }
+.notice-ok { font: inherit; color: #fff; background: var(--accent); border: 0; border-radius: 6px; padding: 3px 14px; cursor: pointer; }
+
+/* The foot of the window stays put, as the header does. */
+.status { flex: none; display: flex; flex-wrap: wrap; gap: 4px 16px; padding: 6px 0 8px; border-top: 1px solid var(--border); color: var(--text-dim); font-size: 12px; }

@@ -1,5 +1,5 @@
 {
-  "schema": 1,
+  "schema": 2,
   "builtAt": "2026-10-29T12:00:00Z",
   "counts": {
     "verified": 4,
@@ -13,6 +13,33 @@
     "newestLogLine": "2026-10-29T11:58:03Z"
   },
   "here": "3058615591",
+  "game": "Star Citizen 4.4.0",
+  "categories": [
+    {
+      "id": "armor",
+      "label": "Armor"
+    },
+    {
+      "id": "clothing",
+      "label": "Clothing"
+    },
+    {
+      "id": "weapons",
+      "label": "Weapons"
+    },
+    {
+      "id": "consumables",
+      "label": "Consumables"
+    },
+    {
+      "id": "shipParts",
+      "label": "Ship parts"
+    },
+    {
+      "id": "other",
+      "label": "Other"
+    }
+  ],
   "systems": [
     {
       "name": "Nyx",
@@ -61,7 +88,10 @@
                   "amount": 1,
                   "result": "succeed"
                 }
-              ]
+              ],
+              "category": "shipParts",
+              "bought": false,
+              "purchase": null
             },
             {
               "name": "CRUZ Dark",
@@ -76,7 +106,17 @@
               "caveats": [
                 "the game never confirmed the move that put it here"
               ],
-              "history": []
+              "history": [],
+              "category": "consumables",
+              "bought": true,
+              "purchase": {
+                "at": "2026-10-20T17:12:40Z",
+                "shop": "SCShop_Keeger_Bar-001",
+                "quantity": 5,
+                "price": 45,
+                "place": "Keeger — Nyx Social (Nyx)",
+                "count": 2
+              }
             },
             {
               "name": "Aztalan Arms",
@@ -98,7 +138,17 @@
                   "amount": 1,
                   "result": null
                 }
-              ]
+              ],
+              "category": "weapons",
+              "bought": true,
+              "purchase": {
+                "at": "2026-10-20T17:20:00Z",
+                "shop": "SCShop_Keeger_Arms-001",
+                "quantity": 1,
+                "price": null,
+                "place": null,
+                "count": 1
+              }
             },
             {
               "name": "M4A Cannon Defense Division",
@@ -111,7 +161,10 @@
               "lastMoveType": "Seen on screen",
               "where": "no log line places it here",
               "caveats": [],
-              "history": []
+              "history": [],
+              "category": "other",
+              "bought": false,
+              "purchase": null
             }
           ]
         },
@@ -142,7 +195,10 @@
               "lastMoveType": "Store",
               "where": "Levski",
               "caveats": [],
-              "history": []
+              "history": [],
+              "category": "armor",
+              "bought": false,
+              "purchase": null
             }
           ]
         }
@@ -178,7 +234,10 @@
               "lastMoveType": "Store",
               "where": "location 999000111",
               "caveats": [],
-              "history": []
+              "history": [],
+              "category": "other",
+              "bought": false,
+              "purchase": null
             }
           ]
         }
@@ -187,10 +246,11 @@
   ],
   "ships": [
     {
-      "class": "GLSN_Shiv",
+      "id": "926157400000",
       "name": "Grey's Shiv",
       "retrievedAt": "2026-10-12T14:00:00Z",
       "retrievedAtPlace": "Area18 — ArcCorp (Stanton)",
+      "replacedAt": null,
       "items": [
         {
           "name": "Medical Pen",
@@ -203,19 +263,49 @@
           "lastMoveType": "Store",
           "where": "Grey's Shiv",
           "caveats": [],
-          "history": []
+          "history": [],
+          "category": "consumables",
+          "bought": false,
+          "purchase": null
+        }
+      ]
+    },
+    {
+      "id": "915000000000",
+      "name": "Grey's Shiv",
+      "retrievedAt": "2026-09-30T08:00:00Z",
+      "retrievedAtPlace": "Lorville — Hurston (Stanton)",
+      "replacedAt": "2026-10-02T21:15:00Z",
+      "items": [
+        {
+          "name": "Arclight Pistol",
+          "itemClass": "klwe_pistol_energy_01",
+          "quantity": 1,
+          "state": "deduced",
+          "reason": "Stored 30 Sep, not seen on screen since",
+          "seenAt": null,
+          "lastMove": "2026-09-30T08:10:00Z",
+          "lastMoveType": "Store",
+          "where": "Grey's Shiv",
+          "caveats": [],
+          "history": [],
+          "category": "weapons",
+          "bought": false,
+          "purchase": null
         }
       ]
     }
   ],
   "dropped": [
     {
-      "place": "dropped at Area18 — ArcCorp (Stanton)",
+      "id": "2273540638",
+      "place": "Area18 — ArcCorp (Stanton)",
+      "newest": "2026-10-12T15:00:00Z",
       "items": [
         {
           "name": "Gold Bar",
           "itemClass": "gold_bar_01",
-          "quantity": 1,
+          "quantity": 2,
           "state": "deduced",
           "reason": "Dropped 12 Oct, not seen on screen since",
           "seenAt": null,
@@ -223,9 +313,64 @@
           "lastMoveType": "Drop",
           "where": "dropped at Area18 — ArcCorp (Stanton)",
           "caveats": [],
-          "history": []
+          "history": [],
+          "category": "other",
+          "bought": false,
+          "purchase": null
         }
       ]
+    }
+  ],
+  "deaths": [
+    {
+      "id": "1763754814297:2273540638",
+      "at": "2026-11-21T19:53:34Z",
+      "place": "Area18 — ArcCorp (Stanton)",
+      "items": [
+        {
+          "name": "Multi-Tool",
+          "itemClass": "grin_multitool_01",
+          "quantity": 1,
+          "state": "deduced",
+          "reason": "Not compared with the screen",
+          "seenAt": null,
+          "lastMove": "2026-11-21T19:48:37Z",
+          "lastMoveType": "Store",
+          "where": "on your body at Area18 — ArcCorp (Stanton)",
+          "caveats": [
+            "left on your body when you died on 2026-11-21 19:53 UTC; lost unless you loot it back, and the game removes a body after a while without logging it"
+          ],
+          "history": [],
+          "category": "other",
+          "bought": false,
+          "purchase": null
+        },
+        {
+          "name": "P4-AR Magazine",
+          "itemClass": "behr_rifle_ballistic_01_mag",
+          "quantity": 4,
+          "state": "deduced",
+          "reason": "Not compared with the screen",
+          "seenAt": null,
+          "lastMove": "2026-11-21T19:40:00Z",
+          "lastMoveType": "Move",
+          "where": "on your body at Area18 — ArcCorp (Stanton)",
+          "caveats": [],
+          "history": [],
+          "category": "weapons",
+          "bought": false,
+          "purchase": null
+        }
+      ]
+    }
+  ],
+  "resets": [
+    {
+      "at": "2026-09-20T18:30:00Z",
+      "build": 12881860,
+      "game": "Star Citizen 4.3.2",
+      "home": "Area18 — ArcCorp (Stanton)",
+      "cleared": 42
     }
   ]
 }

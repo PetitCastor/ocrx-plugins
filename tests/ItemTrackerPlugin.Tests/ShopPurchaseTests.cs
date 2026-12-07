@@ -19,17 +19,17 @@ public sealed class ShopPurchaseTests : IDisposable
     private const string Box = "944861140196";
     private const string Shop = "SCShop_LiveFire_Truckstop02-001";
 
-    private const string Arrived =
+    internal const string Arrived =
         "<2026-11-22T12:49:14.728Z> [Notice] <Update Inventory Location> Player [Pilot] is changing location. " +
         "Landing [141810852] -> [141810852]. Location [3310153053] -> [141810852]. Pending [0] [Team_CoreGameplayFeatures][Inventory]";
 
-    private const string Bought =
+    internal const string Bought =
         "<2026-11-22T12:50:25.311Z> [Notice] <CEntityComponentShopUIProvider::SendShopBuyRequest> Sending SShopBuyRequest - " +
         "playerId[204821708183] shopId[926576523088] shopName[SCShop_LiveFire_Truckstop02-001] kioskId[926576523087] " +
         "client_price[9083.000000] itemClassGUID[dbd68e25-d363-46ad-a924-be7337fd8305] itemName[behr_rifle_ballistic_03_mag] " +
         "quantity[31]  [Team_CoreGameplayFeatures][Shops][UI]";
 
-    private const string Answered =
+    internal const string Answered =
         "<2026-11-22T12:50:25.623Z> [Notice] <CEntityComponentShopUIProvider::RmShopFlowResponse> Received ShopFlowResponse - " +
         "playerId[204821708183] shopId[926576523088] shopName[SCShop_LiveFire_Truckstop02-001] kioskId[926576523087] " +
         "kioskState[BuyRequestProcessing] result[Success] type[Buying] [Team_CoreGameplayFeatures][Shops][UI]";

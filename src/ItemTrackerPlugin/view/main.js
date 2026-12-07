@@ -20,10 +20,15 @@ export function createView(root, doc, memory) {
     query: "",
     selected: null,
     place: typeof kept.place === "string" ? kept.place : null,
+    // The quick filters hold across tabs and places, but not between openings of the window.
+    category: null,
+    bought: false,
+    // The character reset whose notice the player closed, by when it happened.
+    resetSeen: typeof kept.resetSeen === "string" ? kept.resetSeen : null,
   };
   let data = null;
 
-  const remember = () => memory?.save({ place: ui.place });
+  const remember = () => memory?.save({ place: ui.place, ...(ui.resetSeen ? { resetSeen: ui.resetSeen } : {}) });
   const draw = () => renderView(root, { doc, data, ui, on });
   const on = {
     tab: (tab) => { ui.tab = tab; ui.selected = null; draw(); },
@@ -31,14 +36,18 @@ export function createView(root, doc, memory) {
     query: (query) => { ui.query = query; drawKeepingFocus(); },
     select: (id) => { ui.selected = id; draw(); },
     place: (id) => { ui.place = id; ui.selected = null; remember(); drawKeepingFocus(); },
+    category: (id) => { ui.category = id; drawKeepingFocus(); },
+    bought: (only) => { ui.bought = only; drawKeepingFocus(); },
+    dismissReset: (at) => { ui.resetSeen = at; remember(); draw(); },
   };
 
-  // A redraw replaces the search box and the dropdowns. The one in use gets the focus back: the caret
-  // must not jump out from under someone typing, and arrowing through a closed dropdown must not stop
-  // after its first step.
+  // A redraw replaces the search box, the dropdowns and the quick filters. The one in use gets the focus
+  // back: the caret must not jump out from under someone typing, arrowing through a closed dropdown must
+  // not stop after its first step, and a filter pressed from the keyboard must not send the focus away.
   function drawKeepingFocus() {
     const focused = doc.activeElement;
-    const which = ["search", "picker-system", "picker-place"].find((c) => focused?.classList?.contains(c));
+    const chip = String(focused?.className ?? "").split(" ").find((c) => c.startsWith("chip-") && c !== "chip-on" && c !== "chip-count");
+    const which = ["search", "picker-system", "picker-place"].find((c) => focused?.classList?.contains(c)) ?? chip;
     const position = which === "search" ? focused.selectionStart : null;
     draw();
     const again = which ? root.querySelector?.(`.${which}`) : null;

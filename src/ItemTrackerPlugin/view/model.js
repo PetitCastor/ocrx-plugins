@@ -7,7 +7,11 @@ export const TABS = [
   { id: "locations", label: "Locations" },
   { id: "ships", label: "Ships" },
   { id: "dropped", label: "Dropped" },
+  { id: "deaths", label: "Lost at death" },
 ];
+
+/** How long after a character reset the page still tells the player about it, as the standalone tracker did. */
+export const RESET_NOTICE_DAYS = 30;
 
 const STATE_LABELS = {
   verified: "✓ Verified",
@@ -57,12 +61,20 @@ export function entries(data) {
     }
   }
   for (const ship of data?.ships ?? []) {
-    for (const item of ship.items ?? []) add("ships", ship.class, ship.name, "", item);
+    for (const item of ship.items ?? []) add("ships", ship.id, ship.name, "", item);
   }
   for (const drop of data?.dropped ?? []) {
-    for (const item of drop.items ?? []) add("dropped", drop.place, drop.place, "", item);
+    for (const item of drop.items ?? []) add("dropped", drop.id, drop.place, "", item);
+  }
+  for (const death of data?.deaths ?? []) {
+    for (const item of death.items ?? []) add("deaths", death.id, deathTitle(death), "", item);
   }
   return out;
+}
+
+/** "Died at Area18 · 2026-11-21 19:53 UTC": a death is told by where and when, as each leaves its own body. */
+export function deathTitle(death) {
+  return death.at ? `Died at ${death.place} · ${formatTime(death.at)}` : `Died at ${death.place}`;
 }
 
 /** True when every word of the query is somewhere in the entry's name, place, class, location or reason. */
@@ -77,9 +89,40 @@ export function matches(entry, query) {
   return words.every((w) => haystack.includes(w));
 }
 
-/** The entries of one tab that pass the search. */
-export function visible(all, ui) {
+/** True when the entry passes the quick filters: its category, and bought when only bought items are asked for. */
+export function passesFilters(entry, ui) {
+  if (ui.category && entry.item.category !== ui.category) return false;
+  return !ui.bought || entry.item.bought === true;
+}
+
+/** The entries of one tab that pass the search, before the quick filters. */
+export function searched(all, ui) {
   return all.filter((e) => e.tab === ui.tab && matches(e, ui.query));
+}
+
+/** The entries of one tab that pass the search and the quick filters. */
+export function visible(all, ui) {
+  return searched(all, ui).filter((e) => passesFilters(e, ui));
+}
+
+/**
+ * The quick filters to offer over a list, each with its units: every category with something in it,
+ * and Bought once something was. Each counts what the list would hold were it chosen, with the other
+ * filter as it stands: with Bought on, Weapons counts the bought weapons. One already chosen stays
+ * offered, at 0, so it can be turned off.
+ */
+export function quickFilters(data, list, ui) {
+  const units = new Map();
+  let bought = 0;
+  for (const { item } of list) {
+    const n = item.quantity ?? 1;
+    if (!ui.bought || item.bought === true) units.set(item.category, (units.get(item.category) ?? 0) + n);
+    if (item.bought && (!ui.category || item.category === ui.category)) bought += n;
+  }
+  const categories = (data?.categories ?? [])
+    .map((c) => ({ id: c.id, label: c.label, count: units.get(c.id) ?? 0 }))
+    .filter((c) => c.count > 0 || c.id === ui.category);
+  return { categories, bought: bought > 0 || ui.bought ? bought : null };
 }
 
 /** Entries grouped by place, in the order they first appear. */
@@ -92,9 +135,33 @@ export function byPlace(list) {
   return [...groups.values()];
 }
 
-/** True when the search narrows what is shown. */
+/** True when the search or a quick filter narrows what is shown. */
 export function filtering(ui) {
-  return (ui.query ?? "").trim() !== "";
+  return (ui.query ?? "").trim() !== "" || Boolean(ui.category) || Boolean(ui.bought);
+}
+
+/**
+ * "Bought 31× at SCShop_LiveFire_Truckstop02-001 on 2026-11-22 12:50 UTC for 9,083 aUEC, delivered
+ * to …": the newest purchase of the item's kind. The log does not always give the price; then it is
+ * left out rather than shown as free.
+ */
+export function purchaseText(p) {
+  if (!p) return "Bought at a shop kiosk";
+  const price = typeof p.price === "number" ? ` for ${Math.round(p.price).toLocaleString("en-US")} aUEC` : "";
+  const place = p.place ? `, delivered to ${p.place}` : "";
+  const more = p.count > 1 ? ` (${p.count} purchases in all)` : "";
+  return `Bought ${p.quantity}× at ${p.shop} on ${formatTime(p.at)}${price}${place}${more}`;
+}
+
+/**
+ * The newest character reset, while it is still news and the player has not closed it: within
+ * RESET_NOTICE_DAYS of the document, so a first read of months of logs does not open on an old one.
+ */
+export function unreadReset(data, dismissed) {
+  const reset = data?.resets?.[0];
+  if (!reset || reset.at === dismissed) return null;
+  const age = Date.parse(data.builtAt) - Date.parse(reset.at);
+  return Number.isFinite(age) && age < RESET_NOTICE_DAYS * 86400000 ? reset : null;
 }
 
 /**
