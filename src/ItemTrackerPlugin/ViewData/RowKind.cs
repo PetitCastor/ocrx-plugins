@@ -7,4 +7,7 @@ internal enum RowKind
     Arrival,
     Ship,
     Dropped,
+
+    /// <summary>Stored in the gear on a body the player left when they died.</summary>
+    LostAtDeath,
 }

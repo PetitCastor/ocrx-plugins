@@ -29,6 +29,23 @@ internal sealed class ScratchStore : IDisposable
             "INSERT INTO place_evidence(location_id, kind, value, hits) VALUES($id, $kind, $value, 3)",
             ("$id", id), ("$kind", kind), ("$value", value));
 
+    /// <summary>The folder the store sits in, where a test can write a Game.log to ingest.</summary>
+    public string Folder => _directory;
+
+    /// <summary>A ship as the vehicle table knows it: its geid, its class, and when it was last called out.</summary>
+    public void Ship(string geid, string className, DateTimeOffset lastSeen, DateTimeOffset? retrieved = null, string? retrievedAt = null) =>
+        Execute(
+            "INSERT INTO vehicle(geid, class_name, last_seen, retrieved_ts, retrieved_loc_id) VALUES($geid, $class, $seen, $retrieved, $loc)",
+            ("$geid", geid), ("$class", className), ("$seen", lastSeen.ToString("o")),
+            ("$retrieved", (object?)retrieved?.ToString("o") ?? DBNull.Value), ("$loc", (object?)retrievedAt ?? DBNull.Value));
+
+    /// <summary>A log file played on <paramref name="build"/> from <paramref name="from"/>, with the character reset it saw, if any.</summary>
+    public void Session(string path, int build, DateTimeOffset from, DateTimeOffset? resetAt = null, string? firstLocationId = null) =>
+        Execute(
+            "INSERT INTO session(path, build, first_ts, char_reset_at, first_loc_id) VALUES($path, $build, $from, $reset, $loc)",
+            ("$path", path), ("$build", build), ("$from", from.ToString("o")),
+            ("$reset", (object?)resetAt?.ToString("o") ?? DBNull.Value), ("$loc", (object?)firstLocationId ?? DBNull.Value));
+
     private void Execute(string sql, params (string Name, object Value)[] parameters)
     {
         using var cn = Db.Open();

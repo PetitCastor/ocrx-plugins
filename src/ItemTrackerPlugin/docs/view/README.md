@@ -51,11 +51,44 @@ the document in-process (`PostWebMessageAsJson`), wrapped as `{ "type": "ocrx:vi
 the latest one waits for a window not shown yet. There is no data file and no size limit.
 
 The page is plain ES modules (`model.js` pure rules, `render.js` DOM, `main.js` entry). Everything the
-document says reaches the page through `textContent`, never as markup. Tabs: Locations, Ships (by
-model: the logs cannot tell two ships of one model apart), Dropped (search leads). Each can be searched
+document says reaches the page through `textContent`, never as markup. Tabs: Locations, Ships, Dropped (search leads),
+Lost at death. Each can be searched
 by text. The list shows names and quantities only; an item's state lives in its detail, with why, the
-last time it was seen on screen, and its recent movements. The header (title, tabs, search, pickers)
-stays put and only the list and the detail scroll.
+last time it was seen on screen, and its recent movements. The header (title, tabs, search, pickers,
+quick filters) and the status line at the foot stay put and only the list and the detail scroll.
+
+Tabs, as `inventory-tracker`'s pages had them:
+
+- **Locations**, below.
+- **Ships**: one section per ship, by geid when a locker's own geid ties it to one (`Resolve/ShipFleet`),
+  else by the class the locker names, each with where and when it was last called out. A ship a newer
+  one of its class replaced (claimed, or lost) moves under **History**, with when it was last seen: its
+  lockers' contents are gone, and the list is what was last in them.
+- **Dropped**: by the place the item fell in, every id of a station folded into one place, newest drop
+  first; identical items pooled into one line, newest first. The parts of a dropped item are not listed.
+- **Lost at death**: one section per death ("Died at … · time"), newest first; what was stored in the
+  backpack and armour on the body, pooled, in name order (`HoldingResolver.IsLostAtDeath`). The worn gear
+  itself, and what hangs on it, came back at the respawn and is not listed.
+
+A pooled line stands for every unit of one class (an item with parts stays a line of its own): its
+quantity is their sum, its state the least sure one's, with that one's reason, and its movements and
+caveats are all of theirs.
+
+Quick filters sit under the search: All, each item category with units in what is listed
+(`Naming/ItemCategories`, in its order), and Bought once something was. They combine with the search
+and with each other and hold across tabs and places; one chosen stays offered at 0 so it can be turned
+off. At Locations they narrow the places on offer as a search does, and count the units at the place on
+show. A bought item carries a "bought" tag in the list; its detail says the newest purchase of its kind:
+how many, at which shop, when, for how much when the log said (a missing price is left out, not shown as
+free), where it was delivered, and how many purchases there were.
+
+A character reset is told once, above the list, as the standalone tracker's popup did: when, with which
+game version, the home chosen and how many items the tracker cleared. It shows while the reset is under
+30 days older than the document; OK closes it, and the page keeps that in `localStorage` with the place.
+
+The status line names the game the newest log was written by (`GameVersionCatalog.Describe` of
+`HoldingResolver.LatestBuild`: the launcher's version when its logs name the build, else the build) and
+the time of the newest log line read.
 
 Locations shows one station at a time, picked with two dropdowns above the list, System then Place, as
 `inventory-tracker`'s pickers were. Each place option carries its units and "you are here" for where the
@@ -66,11 +99,17 @@ once the search is cleared. The page opens on the place picked last (kept in the
 which may be missing: the page then works the same), else where the player is (`here`), else the place
 something last happened at. A station the game's text has not named yet says so, with its id.
 
-### The document (`schema` 1)
+### The document (`schema` 2)
 
-`ViewData/ViewDocument` is the one place that builds it. `systems[].stations[].items[]`, `ships[]`,
-`dropped[]` carry rows of `name, itemClass, quantity, state, reason, seenAt, lastMove, lastMoveType,
-where, caveats[], history[]`, with up to 8 moves per item.
+`ViewData/ViewDocument` is the one place that builds it. `systems[].stations[].items[]`, `ships[].items[]`,
+`dropped[].items[]` and `deaths[].items[]` carry rows of `name, itemClass, quantity, state, reason, seenAt,
+lastMove, lastMoveType, where, caveats[], history[], category, bought, purchase`, with up to 8 moves per
+item. `category` is a key of `categories[]` (`{id, label}`, in filter order); `purchase` is null, or the
+newest purchase of the item's class: `at, shop, quantity, price` (null when the log gave none), `place,
+count`. `ships[]` carry `id, name, retrievedAt, retrievedAtPlace, replacedAt` (null while in service),
+ships in service first; `dropped[]` carry `id` (the place's canonical id, `""` when unknown), `place`,
+`newest`; `deaths[]` carry `id` (the corpse key), `at`, `place`. `resets[]` is every character reset,
+newest first: `at, build, game, home, cleared`. `game` is the status line's text, or null.
 
 A station is a place of the catalogue, not a location id: the game re-issues a station's id from time to
 time, and every id that resolves to the same place (`Place.AliasIds`) is one station, keyed by the

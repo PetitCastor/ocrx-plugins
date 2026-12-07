@@ -7,7 +7,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 import { createView } from "../../src/ItemTrackerPlugin/view/main.js";
-import { choosePlace, entries, matches, placeTree, visible } from "../../src/ItemTrackerPlugin/view/model.js";
+import {
+  choosePlace, entries, matches, placeTree, purchaseText, quickFilters, unreadReset, visible,
+} from "../../src/ItemTrackerPlugin/view/model.js";
 
 const data = JSON.parse(readFileSync(new URL("./fixtures/view-data.json", import.meta.url), "utf8"));
 
@@ -162,12 +164,13 @@ test("an item's state shows in its detail, with its label, and nowhere in the li
   });
 });
 
-test("the header carries no state counts and no state filter", () => {
+test("the header carries no state counts and no state filter: its quick filters are categories and Bought", () => {
   const { root } = open();
   const classes = all(root).map((n) => n.className);
 
-  assert.ok(!classes.some((c) => /\b(pill|chip|tally|summary|state-filter)\b/.test(c)), classes.join(" "));
-  assert.ok(!all(root).some((n) => n.tag === "button" && n.textContent === "All"));
+  assert.ok(!classes.some((c) => /\b(pill|tally|summary|state-filter)\b/.test(c)), classes.join(" "));
+  const chips = all(root).filter((n) => n.tag === "button" && n.className.startsWith("chip")).map((n) => n.textContent);
+  assert.deepEqual(chips, ["All", "Weapons", "Consumables", "Ship parts", "Other", "Bought"]);
 });
 
 test("locations pick a system, then a place, and show that one station's items", () => {
@@ -307,8 +310,10 @@ test("nothing on the page can change the ledger: no edit control, only search an
   assert.equal(inputs[0].attributes.type, "search");
   assert.deepEqual(all(root).filter((n) => n.tag === "select").map((n) => n.attributes["aria-label"]), ["System", "Place"]);
 
-  const labels = all(root).filter((n) => n.tag === "button" && n.className !== "item-button").map((n) => n.textContent);
-  assert.deepEqual(labels, ["Locations", "Ships", "Dropped", "Close"]);
+  const labels = all(root)
+    .filter((n) => n.tag === "button" && n.className !== "item-button" && !n.className.startsWith("chip"))
+    .map((n) => n.textContent);
+  assert.deepEqual(labels, ["Locations", "Ships", "Dropped", "Lost at death", "Close"]);
   const everyButton = all(root).filter((n) => n.tag === "button").map((n) => texts(n).join(" "));
   for (const word of ["Edit", "Rename", "Adjust", "Delete", "Save", "Add", "Confirm", "Correct"]) {
     assert.ok(!everyButton.some((l) => l.includes(word)), word);
@@ -398,21 +403,148 @@ test("a kept place that is gone, or kept state that is not the view's, falls bac
   }
 });
 
-test("ships say the logs cannot tell two of a model apart", () => {
+test("ships in service come first; a replaced one is kept under History with when it was last seen", () => {
   const { root } = open();
   click(root, "Ships");
+  const page = pageText(root);
 
-  assert.ok(pageText(root).includes("cannot tell two ships of the same model apart"));
-  assert.deepEqual(itemNames(root), ["Medical Pen"]);
-  assert.ok(pageText(root).includes("Grey's Shiv"));
+  assert.ok(page.includes("tied to it by the ids the game gives them"));
+  assert.deepEqual(itemNames(root), ["Medical Pen", "Arclight Pistol"]);
+  assert.ok(page.includes("Last retrieved at Area18 — ArcCorp (Stanton), 2026-10-12 14:00 UTC"));
+  assert.ok(page.indexOf("Medical Pen") < page.indexOf("History"));
+  assert.ok(page.indexOf("History") < page.indexOf("Arclight Pistol"));
+  assert.ok(page.includes("Replaced — last seen 2026-10-02 21:15 UTC"));
+  assert.ok(page.includes("What was in their lockers is gone"));
 });
 
-test("dropped items are listed as search leads", () => {
+test("dropped items are listed as search leads, pooled under the place they fell in", () => {
   const { root } = open();
   click(root, "Dropped");
+  const page = pageText(root);
 
   assert.deepEqual(itemNames(root), ["Gold Bar"]);
-  assert.ok(pageText(root).includes("search leads"));
+  assert.ok(page.includes("×2"));
+  assert.ok(page.includes("Area18 — ArcCorp (Stanton)"));
+  assert.ok(page.includes("search leads"));
+  assert.ok(page.includes("the game logs no drop for them"));
+});
+
+test("lost at death lists what each death cost, pooled, under where and when it happened", () => {
+  const { root } = open();
+  click(root, "Lost at death");
+  const page = pageText(root);
+
+  assert.ok(page.includes("Died at Area18 — ArcCorp (Stanton) · 2026-11-21 19:53 UTC"));
+  assert.deepEqual(itemNames(root), ["Multi-Tool", "P4-AR Magazine"]);
+  assert.ok(page.includes("×4"));
+  assert.ok(page.includes("The gear you wore comes back when you respawn"));
+  openItem(root, "Multi-Tool");
+  assert.ok(pageText(detail(root)).includes("lost unless you loot it back"));
+});
+
+test("a category filter narrows the list and the places on offer, and turns off again", () => {
+  const { root } = open();
+  click(root, "Weapons");
+
+  assert.deepEqual(itemNames(root), ["Aztalan Arms"]);
+  assert.deepEqual(options(root, "Place"), ["Keeger — Nyx Social (1) · you are here"]);
+  assert.equal(picker(root, "System").children.length, 1);
+
+  click(root, "Weapons");
+  assert.equal(itemNames(root).length, 4);
+  assert.deepEqual(options(root, "Place"), [KEEGER, "Levski (1)"]);
+});
+
+test("the filters count the units at the place on show, and the chosen one holds across tabs", () => {
+  const { root } = open();
+  const counts = () => Object.fromEntries(all(root)
+    .filter((n) => n.tag === "button" && n.className.startsWith("chip") && n.children.length)
+    .map((n) => [n.textContent, n.children[0].textContent]));
+
+  assert.deepEqual(counts(), { Weapons: "1", Consumables: "5", "Ship parts": "1", Other: "1", Bought: "6" });
+  click(root, "Weapons");
+  click(root, "Ships");
+  assert.deepEqual(itemNames(root), ["Arclight Pistol"]);
+  assert.deepEqual(counts(), { Weapons: "1", Consumables: "3" });
+});
+
+test("Bought keeps only what was bought, and a filter that leaves nothing here says so", () => {
+  const { root } = open();
+  click(root, "Bought");
+  assert.deepEqual(itemNames(root), ["CRUZ Dark", "Aztalan Arms"]);
+
+  click(root, "Dropped");
+  assert.deepEqual(itemNames(root), []);
+  assert.ok(pageText(root).includes("Nothing bought here."));
+  // The chosen filter stays on offer at 0, so it can be turned off.
+  assert.ok(all(root).some((n) => n.tag === "button" && n.textContent === "Bought"));
+});
+
+test("a bought item carries a tag, and its detail says where, when and for how much", () => {
+  const { root } = open();
+  const tags = all(root).filter((n) => n.className === "tag tag-bought");
+  assert.equal(tags.length, 2);
+
+  openItem(root, "CRUZ Dark");
+  const text = pageText(detail(root));
+  assert.ok(text.includes(
+    "Bought 5× at SCShop_Keeger_Bar-001 on 2026-10-20 17:12 UTC for 45 aUEC, delivered to Keeger — Nyx Social (Nyx) (2 purchases in all)"));
+  assert.ok(text.includes("Consumables"));
+
+  openItem(root, "Aztalan Arms");
+  assert.ok(pageText(detail(root)).includes("Bought 1× at SCShop_Keeger_Arms-001 on 2026-10-20 17:20 UTC"));
+  assert.ok(!pageText(detail(root)).includes("aUEC"));
+});
+
+test("a recent character reset is told once, until it is closed", () => {
+  const recent = structuredClone(data);
+  recent.resets[0].at = "2026-10-25T18:30:00Z";
+  const memory = memoryOf();
+  const { root } = open(recent, memory);
+  const page = pageText(root);
+
+  assert.ok(page.includes(
+    "On 2026-10-25, with Star Citizen 4.3.2, you reset your character and chose Area18 — ArcCorp (Stanton) as your home location."));
+  assert.ok(page.includes("cleared the 42 item(s) it knew about before the reset"));
+
+  click(root, "OK");
+  assert.ok(!pageText(root).includes("Character reset"));
+  assert.equal(memory.kept.resetSeen, "2026-10-25T18:30:00Z");
+  assert.ok(!pageText(open(recent, memory).root).includes("Character reset"));
+});
+
+test("an old character reset, or none, says nothing", () => {
+  assert.ok(!pageText(open().root).includes("Character reset"));
+  assert.equal(unreadReset({ builtAt: "2026-10-29T12:00:00Z", resets: [] }, null), null);
+  const reset = { at: "2026-10-25T18:30:00Z" };
+  assert.equal(unreadReset({ builtAt: "2026-10-29T12:00:00Z", resets: [reset] }, null), reset);
+  assert.equal(unreadReset({ builtAt: "2026-10-29T12:00:00Z", resets: [reset] }, reset.at), null);
+  assert.equal(unreadReset({ builtAt: "2026-12-29T12:00:00Z", resets: [reset] }, null), null);
+});
+
+test("the status line names the game the logs were last read in and their newest line", () => {
+  const { root } = open();
+  const foot = all(root).find((n) => n.tag === "footer");
+
+  assert.deepEqual(texts(foot), ["Star Citizen 4.4.0", "Newest log line 2026-10-29 11:58 UTC"]);
+  const bare = structuredClone(data);
+  bare.game = null;
+  assert.deepEqual(texts(all(open(bare).root).find((n) => n.tag === "footer")), ["Newest log line 2026-10-29 11:58 UTC"]);
+});
+
+test("a purchase reads without the price or the place the log did not give", () => {
+  const p = { at: "2026-11-22T12:50:25Z", shop: "S", quantity: 31, price: 9083, place: null, count: 1 };
+  assert.equal(purchaseText(p), "Bought 31× at S on 2026-11-22 12:50 UTC for 9,083 aUEC");
+  assert.equal(purchaseText({ ...p, price: null, place: "Area18", count: 3 }), "Bought 31× at S on 2026-11-22 12:50 UTC, delivered to Area18 (3 purchases in all)");
+  assert.equal(purchaseText(null), "Bought at a shop kiosk");
+});
+
+test("quick filters offer each category with units, and a chosen one even at none", () => {
+  const list = entries(data).filter((e) => e.tab === "dropped");
+  assert.deepEqual(quickFilters(data, list, {}), { categories: [{ id: "other", label: "Other", count: 2 }], bought: null });
+  assert.deepEqual(quickFilters(data, list, { category: "armor", bought: true }).categories.map((c) => c.id), ["armor", "other"]);
+  assert.equal(quickFilters(data, list, { bought: true }).bought, 0);
+  assert.equal(visible(entries(data), { tab: "locations", query: "", category: "armor" }).length, 1);
 });
 
 test("a document with nothing in a tab gives that tab its own empty message", () => {
@@ -424,6 +556,8 @@ test("a document with nothing in a tab gives that tab its own empty message", ()
   assert.ok(pageText(root).includes("Nothing is recorded in a ship's storage."));
   click(root, "Dropped");
   assert.ok(pageText(root).includes("Nothing is recorded as left on the ground."));
+  click(root, "Lost at death");
+  assert.ok(pageText(root).includes("Nothing lost. When you die and leave a body"));
 });
 
 test("an item opens its detail: state and why, last seen, movements", () => {
