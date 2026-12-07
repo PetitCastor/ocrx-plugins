@@ -236,6 +236,46 @@ public sealed class ViewDocumentTests
     }
 
     [Fact]
+    public void A_dropped_rifle_keeps_its_parts_and_its_own_line_and_a_drop_nobody_placed_is_at_an_unknown_place()
+    {
+        // The DeathTests lines make the ledger know the rifle carries its magazine as a part.
+        using var store = new ScratchStore();
+        string Worn(string ts, string entity, string cls, string geid, string port) =>
+            $"<2026-11-21T{ts}Z> [Notice] <AttachmentReceived> Player[Pilot] Attachment[{entity}, {cls}, {geid}] " +
+            $"Status[persistent] Port[{port}] Elapsed[0.000018] [Team_CoreGameplayFeatures][Inventory]";
+        File.WriteAllText(Path.Combine(store.Folder, "Game.log"), string.Join("\n",
+            DeathTests.DeathLog[0],
+            Worn("18:56:10.621", "behr_rifle_ballistic_03_784862306928", "behr_rifle_ballistic_03", "784862306928", "wep_stocked_3"),
+            Worn("18:56:10.622", "behr_rifle_ballistic_03_mag_784862306929", "behr_rifle_ballistic_03_mag", "784862306929", "magazine_attach"),
+            DeathTests.CorpseLine("behr_rifle_ballistic_03_784862306928", "behr_rifle_ballistic_03", "wep_stocked_3"),
+            DeathTests.CorpseLine("behr_rifle_ballistic_03_mag_784862306929", "behr_rifle_ballistic_03_mag", "magazine_attach")) + "\n");
+        new LogIngestor(store.Db, store.Folder).IngestAll();
+        var resolver = HoldingResolver.Load(store.Db, DateTimeOffset.Parse("2026-11-21T20:00:00Z"));
+        Assert.True(resolver.HasParts("784862306928"));
+
+        HoldingLink ground = new(InventoryKind.World, "123", "dropped at Keeger");
+        ItemHolding Dropped(string? geid, string itemClass, params HoldingLink[] chain) =>
+            new(geid, itemClass, 1, [.. chain, ground], Stored, "Drop", 1.0, false, []);
+
+        var doc = ViewDocument.Build(Snapshot(
+            [
+                (Dropped("784862306928", "behr_rifle_ballistic_03"), PlacementState.Deduced),
+                (Dropped("784862306929", "behr_rifle_ballistic_03_mag",
+                    new HoldingLink(InventoryKind.Container, "784862306928", "on behr_rifle_ballistic_03")), PlacementState.Deduced),
+                (Dropped(null, "behr_rifle_ballistic_03"), PlacementState.Verified),
+                (Held(InventoryKind.World, "", "dropped in the world", "Drink_a"), PlacementState.Deduced),
+            ],
+            resolver: resolver));
+
+        var places = doc["dropped"]!.AsArray();
+        Assert.Equal(["Unknown place", "location 123"], places.Select(p => p!["place"]!.GetValue<string>()).Order(StringComparer.Ordinal));
+        var keeger = places.Single(p => p!["id"]!.GetValue<string>() == "123")!["items"]!.AsArray();
+        // The rifle with parts is a line of its own, not pooled with the other rifle; its magazine is no drop.
+        Assert.Equal([1, 1], keeger.Select(i => i!["quantity"]!.GetValue<int>()));
+        Assert.DoesNotContain(keeger, i => i!["itemClass"]!.GetValue<string>() == "behr_rifle_ballistic_03_mag");
+    }
+
+    [Fact]
     public void A_ship_a_newer_one_of_its_class_replaced_is_kept_as_history_after_the_ships_in_service()
     {
         using var store = new ScratchStore();

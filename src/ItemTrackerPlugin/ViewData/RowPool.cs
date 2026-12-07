@@ -27,7 +27,7 @@ internal static class RowPool
 
         // Times are Iso-formatted, so the newest also sorts last as text.
         var newest = rows.MaxBy(r => Text(r.Json, "lastMove") ?? "", StringComparer.Ordinal)!.Json;
-        var worst = rows.MaxBy(r => Array.IndexOf(Severity, Text(r.Json, "state")))!.Json;
+        var worst = rows.MaxBy(r => Rank(Text(r.Json, "state")))!.Json;
         var seen = rows.Select(r => Text(r.Json, "seenAt")).Where(t => t is not null).Max(StringComparer.Ordinal);
 
         // Unnamed items of one class share their history, so the same move can come from several rows.
@@ -59,6 +59,9 @@ internal static class RowPool
             ["purchase"] = rows.Select(r => r.Json["purchase"]).FirstOrDefault(p => p is not null)?.DeepClone(),
         };
     }
+
+    /// <summary>A state this list does not know ranks above all: better to show it than hide it behind a sure one.</summary>
+    private static int Rank(string? state) => Array.IndexOf(Severity, state) is var i and >= 0 ? i : Severity.Length;
 
     private static string? Text(JsonNode node, string key) => node[key]?.GetValue<string>();
 }

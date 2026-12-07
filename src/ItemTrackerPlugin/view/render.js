@@ -93,17 +93,20 @@ function filterChips(doc, filters, ui, on) {
   const row = el(doc, "div", "chips");
   row.setAttribute("role", "group");
   row.setAttribute("aria-label", "Filter by category");
-  const chip = (label, count, on_, pick) => {
-    const button = el(doc, "button", on_ ? "chip chip-on" : "chip", label);
+  const chip = (key, label, count, on_, pick) => {
+    // Each chip has a class of its own, so the one pressed gets the focus back after the redraw.
+    const button = el(doc, "button", `${on_ ? "chip chip-on" : "chip"} chip-${key}`, label);
     button.setAttribute("type", "button");
     button.setAttribute("aria-pressed", String(on_));
     if (count !== null) button.append(el(doc, "span", "chip-count", count));
     button.onclick = pick;
     row.append(button);
   };
-  chip("All", null, !ui.category, () => on.category(null));
-  for (const c of filters.categories) chip(c.label, c.count, ui.category === c.id, () => on.category(ui.category === c.id ? null : c.id));
-  if (filters.bought !== null) chip("Bought", filters.bought, ui.bought, () => on.bought(!ui.bought));
+  chip("all", "All", null, !ui.category, () => on.category(null));
+  for (const c of filters.categories) {
+    chip(c.id, c.label, c.count, ui.category === c.id, () => on.category(ui.category === c.id ? null : c.id));
+  }
+  if (filters.bought !== null) chip("bought", "Bought", filters.bought, ui.bought, () => on.bought(!ui.bought));
   return row;
 }
 

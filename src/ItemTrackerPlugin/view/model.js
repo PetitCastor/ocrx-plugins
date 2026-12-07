@@ -107,14 +107,17 @@ export function visible(all, ui) {
 
 /**
  * The quick filters to offer over a list, each with its units: every category with something in it,
- * and Bought once something was. One already chosen stays offered, at 0, so it can be turned off.
+ * and Bought once something was. Each counts what the list would hold were it chosen, with the other
+ * filter as it stands: with Bought on, Weapons counts the bought weapons. One already chosen stays
+ * offered, at 0, so it can be turned off.
  */
 export function quickFilters(data, list, ui) {
   const units = new Map();
   let bought = 0;
   for (const { item } of list) {
-    units.set(item.category, (units.get(item.category) ?? 0) + (item.quantity ?? 1));
-    if (item.bought) bought += item.quantity ?? 1;
+    const n = item.quantity ?? 1;
+    if (!ui.bought || item.bought === true) units.set(item.category, (units.get(item.category) ?? 0) + n);
+    if (item.bought && (!ui.category || item.category === ui.category)) bought += n;
   }
   const categories = (data?.categories ?? [])
     .map((c) => ({ id: c.id, label: c.label, count: units.get(c.id) ?? 0 }))

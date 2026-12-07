@@ -16,12 +16,12 @@ public sealed class DeathTests : IDisposable
     private const string BackpackGeid = "845736965831";
     private const string Backpack = "qrt_utility_heavy_backpack_01_01_03";
 
-    private static string CorpseLine(string entity, string cls, string port) =>
+    internal static string CorpseLine(string entity, string cls, string port) =>
         "<2026-11-21T19:53:34.297Z> [Notice] <Adding non kept item [CSCActorCorpseUtils::PopulateItemPortForItemRecoveryEntitlement]> " +
         $"Item '{entity} - Class({cls}) - Context(Streamable Runtime-spawned) - Socpak()', Recorded data is: " +
         $"Port Name '{port}', Class GUID: 'aa3a3eeb-9d03-414e-8ef2-0988a9b88fb6' [Team_CoreGameplayFeatures][Unknown]";
 
-    private static readonly string[] DeathLog =
+    internal static readonly string[] DeathLog =
     [
         "<2026-11-21T18:56:10.621Z> [Notice] <Update Inventory Location> Player [Pilot] is changing location. " +
         "Landing [0] -> [2273540638]. Location [0] -> [2273540638]. Pending [0] [Team_CoreGameplayFeatures][Inventory]",

@@ -468,6 +468,25 @@ test("the filters count the units at the place on show, and the chosen one holds
   assert.deepEqual(counts(), { Weapons: "1", Consumables: "3" });
 });
 
+test("each filter counts what choosing it would show, with the other filter as it stands", () => {
+  const list = entries(data).filter((e) => e.tab === "locations" && e.placeId === "3058615591");
+  const counts = (ui) => Object.fromEntries(quickFilters(data, list, ui).categories.map((c) => [c.id, c.count]));
+
+  assert.deepEqual(counts({ bought: true }), { weapons: 1, consumables: 5 });
+  assert.equal(quickFilters(data, list, { category: "weapons" }).bought, 1);
+  assert.equal(quickFilters(data, list, { category: "shipParts" }).bought, null);
+});
+
+test("a filter pressed from the keyboard keeps the focus through the redraw", () => {
+  const { root } = open();
+  const chip = (label) => all(root).find((n) => n.tag === "button" && n.textContent === label);
+  chip("Weapons").focus();
+  chip("Weapons").onclick();
+
+  assert.equal(fakeDoc.activeElement, chip("Weapons"));
+  assert.ok(fakeDoc.activeElement.className.includes("chip-on"));
+});
+
 test("Bought keeps only what was bought, and a filter that leaves nothing here says so", () => {
   const { root } = open();
   click(root, "Bought");
@@ -542,7 +561,7 @@ test("a purchase reads without the price or the place the log did not give", () 
 test("quick filters offer each category with units, and a chosen one even at none", () => {
   const list = entries(data).filter((e) => e.tab === "dropped");
   assert.deepEqual(quickFilters(data, list, {}), { categories: [{ id: "other", label: "Other", count: 2 }], bought: null });
-  assert.deepEqual(quickFilters(data, list, { category: "armor", bought: true }).categories.map((c) => c.id), ["armor", "other"]);
+  assert.deepEqual(quickFilters(data, list, { category: "armor", bought: true }).categories.map((c) => c.id), ["armor"]);
   assert.equal(quickFilters(data, list, { bought: true }).bought, 0);
   assert.equal(visible(entries(data), { tab: "locations", query: "", category: "armor" }).length, 1);
 });

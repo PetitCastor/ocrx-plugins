@@ -77,8 +77,9 @@ caveats are all of theirs.
 Quick filters sit under the search: All, each item category with units in what is listed
 (`Naming/ItemCategories`, in its order), and Bought once something was. They combine with the search
 and with each other and hold across tabs and places; one chosen stays offered at 0 so it can be turned
-off. At Locations they narrow the places on offer as a search does, and count the units at the place on
-show. A bought item carries a "bought" tag in the list; its detail says the newest purchase of its kind:
+off. Each counts what choosing it would show, with the other filter as it stands (with Bought on,
+Weapons counts the bought weapons). At Locations they narrow the places on offer as a search does, and
+count the units at the place on show. A chip pressed from the keyboard keeps the focus through the redraw. A bought item carries a "bought" tag in the list; its detail says the newest purchase of its kind:
 how many, at which shop, when, for how much when the log said (a missing price is left out, not shown as
 free), where it was delivered, and how many purchases there were.
 
