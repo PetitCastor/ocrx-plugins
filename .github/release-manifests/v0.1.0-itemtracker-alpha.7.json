@@ -1,0 +1,19 @@
+{
+  "tag": "v0.1.0-itemtracker-alpha.7",
+  "channel": "preview",
+  "plugins": [
+    "ItemTrackerPlugin"
+  ],
+  "notes": "Item Tracker alpha preview, seventh build. Unsigned, opt-in, and may change incompatibly between previews. Works with OCRX engine v2.1.1 or later. Needs the Microsoft Edge WebView2 Runtime, which Windows 10 and 11 include. Built on Ocrx.Sdk 2.10.0.",
+  "changes": [
+    "Added: A Lost at death tab lists only what a death really cost: the gear left on your body, grouped per death.",
+    "Added: Shop purchases are tracked. Bought items carry a tag with the shop, the date and the price when the game log records it.",
+    "Added: Quick filters above the list narrow it to one item category, or to bought items.",
+    "Added: After a character reset, a notice says when it happened and what was cleared, and your items are gathered at your new home location.",
+    "Added: A status line at the bottom names the game version and the time of the newest log line.",
+    "Changed: Each ship is listed on its own with its lockers. A ship you replaced by claiming a newer one moves to a History section.",
+    "Changed: Dropped items are grouped by kind under the place you dropped them.",
+    "Fixed: Move-all transfers, moves that carry a whole stack, and multi-item moves the game cut short are now followed correctly.",
+    "Changed: The first start after this update rebuilds the tracker's records from Game.log, so it may take a moment."
+  ]
+}
