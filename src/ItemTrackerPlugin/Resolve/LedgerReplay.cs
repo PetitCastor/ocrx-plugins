@@ -23,10 +23,6 @@ namespace ItemTrackerPlugin.Resolve;
 public sealed class LedgerReplay
 {
     /// <summary>One entity, tracked by geid.</summary>
-    /// <param name="MovedByUpdate">
-    /// The game build whose update the ledger assumed moved this entity here, rather than a
-    /// move line. <see cref="Since"/> stays the last time the log saw it.
-    /// </param>
     public sealed record Instance(
         string Geid,
         string ItemClass,
@@ -35,13 +31,12 @@ public sealed class LedgerReplay
         bool Confirmed,
         bool IdentityAmbiguous,
         bool Inferred,
-        int? MovedByUpdate = null);
+        ItemOrigin Origin = ItemOrigin.Unknown);
 
     /// <summary>An unnamed quantity of one class, with the newest arrival that contributed to it.</summary>
     /// <remarks>
     /// <see cref="LooseIn"/> gives one of these per provenance group: every unit in it shares
-    /// <see cref="Confirmed"/>, <see cref="Inferred"/>, <see cref="DuplicateRisk"/> and
-    /// <see cref="MovedByUpdate"/>, so each flag holds for the whole quantity. The Loose of
+    /// <see cref="Confirmed"/>, <see cref="Inferred"/> and <see cref="DuplicateRisk"/>, so each flag holds for the whole quantity. The Loose of
     /// <see cref="Contents"/> sums a holding's groups into one stack, and its flags then read
     /// as below: what some of the units are.
     /// </remarks>
@@ -57,9 +52,8 @@ public sealed class LedgerReplay
     /// unit is simply the first time the item was seen: looted, bought, or there before the
     /// logs begin.
     /// </param>
-    /// <param name="MovedByUpdate">
-    /// Some of these units were assumed moved here by this build's update.
-    /// </param>
+    /// <param name="Origin">How these units came to the player. Part of the provenance, so a
+    /// bought unit and one of unknown origin never share a group.</param>
     public sealed record Anonymous(
         string ItemClass,
         int Quantity,
@@ -68,7 +62,7 @@ public sealed class LedgerReplay
         bool Confirmed,
         bool Inferred,
         bool DuplicateRisk = false,
-        int? MovedByUpdate = null);
+        ItemOrigin Origin = ItemOrigin.Unknown);
 
     /// <summary>What one holding contains, by item class.</summary>
     private sealed class Slot
@@ -83,11 +77,10 @@ public sealed class LedgerReplay
         public List<Anonymous> Groups { get; } = [];
 
         /// <summary>
-        /// The newest arrival into the stack as a whole, and the update it was last assumed
-        /// moved by: what decides whether a listing contradicts the stack, and whether an update
-        /// takes it along.
+        /// The newest arrival into the stack as a whole: what decides whether a listing
+        /// contradicts the stack.
         /// </summary>
-        public (DateTimeOffset Since, string ArrivedBy, int? MovedByUpdate) Stack { get; set; }
+        public (DateTimeOffset Since, string ArrivedBy) Stack { get; set; }
 
         public int LooseQuantity => Groups.Sum(g => g.Quantity);
 
@@ -99,7 +92,7 @@ public sealed class LedgerReplay
                 Confirmed: Groups.TrueForAll(g => g.Confirmed),
                 Inferred: Groups.Exists(g => g.Inferred),
                 DuplicateRisk: Groups.Exists(g => g.DuplicateRisk),
-                MovedByUpdate: Stack.MovedByUpdate);
+                Origin: Groups.TrueForAll(g => g.Origin == ItemOrigin.Bought) ? ItemOrigin.Bought : ItemOrigin.Unknown);
     }
 
     /// <summary>
@@ -109,6 +102,13 @@ public sealed class LedgerReplay
     /// </summary>
     public sealed class ReplayStats
     {
+        /// <summary>Units bought at a shop kiosk, placed where the player stood.</summary>
+        public int UnitsBought { get; internal set; }
+
+        /// <summary>Move-alls applied, and the units they carried: what the source was known to hold.</summary>
+        public int MoveAlls { get; internal set; }
+        public int UnitsMovedAll { get; internal set; }
+
         /// <summary>Moves the game said failed, never applied.</summary>
         public int FailedSkipped { get; internal set; }
 
@@ -194,8 +194,14 @@ public sealed class LedgerReplay
         /// </summary>
         public int EvictedThenResighted { get; internal set; }
 
-        /// <summary>Units a game update was assumed to have moved to where the player next spawned.</summary>
-        public int RelocatedByUpdate { get; internal set; }
+        /// <summary>Items the game listed on the player's corpse when they died.</summary>
+        public int LeftOnCorpse { get; internal set; }
+
+        /// <summary>Units character resets wiped: everything the ledger held at each one.</summary>
+        public int WipedByReset { get; internal set; }
+
+        /// <summary>Each character reset applied, with how many units it wiped.</summary>
+        public List<ResetReport> Resets { get; } = [];
 
         /// <summary>Every class-level move whose source fell short, and why.</summary>
         public List<SourceMiss> Misses { get; } = [];
@@ -238,9 +244,6 @@ public sealed class LedgerReplay
         public DateTimeOffset At { get; init; }
         public Holding Actual { get; init; }
         public string BelievedArrivedBy { get; init; } = "";
-
-        /// <summary>The belief was a game update's relocation, not a move line.</summary>
-        public int? BelievedMovedByUpdate { get; init; }
 
         /// <summary>
         /// Believed and actual resolve to the same place once containers are followed out to
@@ -323,8 +326,8 @@ public sealed class LedgerReplay
     /// Containers that travel with the player: backpacks and worn apparel. A class-level move
     /// whose source falls short draws the rest from these before guessing.
     /// </param>
-    /// <param name="relocations">
-    /// Game updates, and where each moved the player's belongings to.
+    /// <param name="resets">
+    /// Character resets. Each one wipes everything the ledger holds; see <see cref="ApplyReset"/>.
     /// </param>
     /// <param name="enumerations">
     /// Every complete listing of the player's body, each authoritative for what was on the
@@ -333,9 +336,12 @@ public sealed class LedgerReplay
     public static LedgerReplay Run(
         IEnumerable<MoveRecord> moves, IEnumerable<WornSighting> worn,
         IEnumerable<BodyEnumeration>? enumerations = null,
-        IReadOnlySet<string>? carriedContainers = null, IEnumerable<Relocation>? relocations = null)
+        IReadOnlySet<string>? carriedContainers = null, IEnumerable<Reset>? resets = null)
     {
-        var ledger = new LedgerReplay { _carriedContainers = carriedContainers ?? new HashSet<string>() };
+        var ledger = new LedgerReplay
+        {
+            _carriedContainers = carriedContainers ?? new HashSet<string>(),
+        };
 
         // Attachment sightings are enumerations of the player's body rather than moves, so
         // they are merged into the same timeline and applied by timestamp like anything else.
@@ -343,9 +349,9 @@ public sealed class LedgerReplay
             .Select(m => new Entry(m.Timestamp, Move: m))
             .Concat(worn.Select(w => new Entry(w.Timestamp, Worn: w)))
             .Concat((enumerations ?? []).Select(e => new Entry(e.At, Body: e)))
-            .Concat((relocations ?? Enumerable.Empty<Relocation>()).Select(r => new Entry(r.At, Update: r)));
+            .Concat((resets ?? Enumerable.Empty<Reset>()).Select(r => new Entry(r.At, Update: r)));
 
-        // An update lands before anything logged in the build it starts. Otherwise ties keep
+        // A reset lands before anything logged in the build it starts. Otherwise ties keep
         // the order above, which the sort preserves: at one instant the moves apply first, then
         // the sightings, then the listing — so a listing sees the items and parts sighted in its
         // own burst already in place.
@@ -354,7 +360,7 @@ public sealed class LedgerReplay
             if (entry.Move is { } move) ledger.Apply(move);
             else if (entry.Worn is { } sighting) ledger.ApplyWorn(sighting);
             else if (entry.Body is { } body) ledger.ApplyEnumeration(body);
-            else if (entry.Update is { } update) ledger.Relocate(update);
+            else if (entry.Update is { } reset) ledger.ApplyReset(reset);
         }
 
         return ledger;
@@ -378,78 +384,80 @@ public sealed class LedgerReplay
 
     private sealed record Entry(
         DateTimeOffset At, MoveRecord? Move = null, WornSighting? Worn = null, BodyEnumeration? Body = null,
-        Relocation? Update = null);
+        Reset? Update = null);
+
+    /// <summary>A character reset that came with a game update.</summary>
+    public sealed record Reset(DateTimeOffset At, int Build);
 
     /// <summary>
-    /// A game update, and the station the player first spawned at in the build it started.
-    /// </summary>
-    public sealed record Relocation(DateTimeOffset At, int Build, Holding Destination);
-
-    /// <summary>
-    /// Moves everything stored at a station or on the player to <paramref name="update"/>'s
-    /// destination.
+    /// Wipes everything the ledger holds: stored, equipped, carried, dropped and in ships alike.
     /// <para>
-    /// Updates move belongings server-side and log none of it. In the local corpus, every one
-    /// of the 13 items checked after build 12519617 was taken out of the station the player
-    /// first spawned at: armour stored at Lorville, a rifle stored at Levski, and weapons and
-    /// an undersuit last seen equipped. Containers are entities too, so what is inside one
-    /// follows it. Dropped items are left where they fell, and so is anything carried in hand:
-    /// it is most likely used up, and the next body enumeration settles that.
+    /// A character reset starts the player over at their home location in a basic suit. Ships,
+    /// station storage and anything dropped are gone, and none of it is logged. The ledger starts
+    /// over with it: what the logs show after the reset is all it holds. Gear the player owns
+    /// outright (armour bought with real money, say) comes back fresh in the home location's
+    /// inventory, and shows up the first time a line moves it, as an arrival from somewhere the
+    /// ledger has no record of. Where it was before the reset no longer matters.
     /// </para>
     /// </summary>
-    private void Relocate(Relocation update)
+    private void ApplyReset(Reset reset)
     {
-        var equipped = new Holding(InventoryKind.Equipped, "");
-        var from = _contents.Keys
-            .Where(h => h != update.Destination && (h.Kind == InventoryKind.Location || h == equipped))
-            .ToList();
+        var wiped = 0;
+        foreach (var where in _contents.Keys.ToList()) wiped += Wipe(where, depth: 0);
 
-        foreach (var where in from)
+        // Whatever the wipe could not reach through a container chain goes too: the body, the
+        // hands and the guesses made about them all belong to the character the reset replaced.
+        _contents.Clear();
+        _instanceAt.Clear();
+        _carried.Clear();
+        _reconciled.Clear();
+        _predictedOut.Clear();
+        _predictedIn.Clear();
+        _portOf.Clear();
+        _occupant.Clear();
+
+        Stats.WipedByReset += wiped;
+        Stats.Resets.Add(new ResetReport(reset.At, reset.Build, wiped));
+    }
+
+    /// <summary>Containers nested deeper than this are a data error, not a real loadout.</summary>
+    private const int MaxWipeDepth = 6;
+
+    /// <summary>
+    /// Takes a holding and everything in it out of the ledger, following each named entity into
+    /// what it holds in turn. Returns how many units went.
+    /// </summary>
+    private int Wipe(Holding where, int depth)
+    {
+        if (!_contents.Remove(where, out var byClass)) return 0;
+
+        var units = 0;
+        foreach (var slot in byClass.Values)
         {
-            foreach (var (itemClass, slot) in _contents[where])
+            foreach (var instance in slot.Named)
             {
-                foreach (var instance in slot.Named.Where(i => !_carried.Contains(i.Geid)).ToList())
-                {
-                    slot.Named.Remove(instance);
-                    SlotFor(update.Destination, itemClass, create: true)!.Named.Add(
-                        instance with { MovedByUpdate = update.Build });
-                    _instanceAt[instance.Geid] = update.Destination;
-                    Stats.RelocatedByUpdate++;
-                }
-
-                if (slot.Groups.Count > 0 && slot.Stack.ArrivedBy != CarryArrival)
-                {
-                    var quantity = slot.LooseQuantity;
-                    MergeLoose(update.Destination, itemClass, slot, update.Build);
-                    Stats.RelocatedByUpdate += quantity;
-                }
+                _instanceAt.Remove(instance.Geid);
+                _carried.Remove(instance.Geid);
+                units++;
+                if (depth < MaxWipeDepth) units += Wipe(new Holding(InventoryKind.Container, instance.Geid), depth + 1);
             }
+
+            units += slot.LooseQuantity;
         }
+
+        return units;
     }
 
     /// <summary>
     /// Moves a whole unnamed stack to a holding, merging with what is already there. Its groups
     /// keep their provenance, so the merged stack still knows which of its units were guesses.
     /// </summary>
-    /// <param name="movedByUpdate">The update assumed to have moved the stack, if one did.</param>
-    private void MergeLoose(Holding target, string itemClass, Slot from, int? movedByUpdate = null)
+    private void MergeLoose(Holding target, string itemClass, Slot from)
     {
         var slot = SlotFor(target, itemClass, create: true)!;
-        var moved = from.Stack with { MovedByUpdate = movedByUpdate ?? from.Stack.MovedByUpdate };
-        if (slot.Groups.Count == 0)
-        {
-            slot.Stack = moved;
-        }
-        else
-        {
-            var newer = slot.Stack.Since >= moved.Since ? slot.Stack : moved;
-            slot.Stack = newer with { MovedByUpdate = moved.MovedByUpdate ?? slot.Stack.MovedByUpdate };
-        }
+        slot.Stack = slot.Groups.Count == 0 || from.Stack.Since > slot.Stack.Since ? from.Stack : slot.Stack;
 
-        foreach (var group in from.Groups)
-        {
-            AddGroup(slot, movedByUpdate is { } build ? group with { MovedByUpdate = build } : group);
-        }
+        foreach (var group in from.Groups) AddGroup(slot, group);
 
         from.Groups.Clear();
     }
@@ -553,10 +561,26 @@ public sealed class LedgerReplay
 
     private void Apply(MoveRecord move)
     {
+        if (move.TargetKind == InventoryKind.Corpse)
+        {
+            ApplyDeath(move);
+            return;
+        }
+
         if (move.Lost)
         {
             Stats.LostSkipped++;
-            CreditLostSource(move);
+            // A move-all names no class, so it proves nothing about what its source held.
+            if (move.MoveType != Ingest.LogIngestor.MoveAllMove) CreditLostSource(move);
+            return;
+        }
+
+        // A purchase is where its units begin: nothing is taken from anywhere, and nothing about
+        // them is a guess. What the shop sold stays marked as bought wherever it goes next. Its
+        // answer comes from the shop, not the inventory server, so it settles no prediction.
+        if (move.MoveType == Ingest.LogIngestor.BuyMove)
+        {
+            ApplyPurchase(move);
             return;
         }
 
@@ -584,6 +608,12 @@ public sealed class LedgerReplay
 
         var source = new Holding(move.SourceKind, move.SourceKey);
 
+        if (move.MoveType == Ingest.LogIngestor.MoveAllMove)
+        {
+            MoveEverything(move, source, target);
+            return;
+        }
+
         if (move.ItemGeid is { } geid)
         {
             Stats.NamedMoves++;
@@ -598,6 +628,147 @@ public sealed class LedgerReplay
         }
 
         MoveAnonymous(move, source, target);
+    }
+
+    /// <summary>
+    /// A move-all: everything the ledger holds in the source goes to the target, named entities
+    /// and unnamed counts alike. The log names nothing, so this is the ledger's own belief
+    /// about the source moved wholesale. Each unit keeps its doubts and its origin; only
+    /// where it is, and since when, changes. Whatever is inside a moved container follows it,
+    /// as it does on any move.
+    /// </summary>
+    private void MoveEverything(MoveRecord move, Holding source, Holding target)
+    {
+        Stats.MoveAlls++;
+        if (!source.IsReal || source == target || !_contents.TryGetValue(source, out var byClass)) return;
+
+        foreach (var (itemClass, slot) in byClass.ToList())
+        {
+            foreach (var instance in slot.Named.ToList())
+            {
+                // The target itself, or a box it sits in, cannot go into the target. The game
+                // would not have it in the source; the ledger only does when it is out of date.
+                if (Contains(instance.Geid, target)) continue;
+
+                NoteCarry(instance.Geid, move.ArrivedBy);
+                PlaceInstance(
+                    instance.Geid, itemClass, target, move.Timestamp, move.ArrivedBy, move.Succeeded,
+                    instance.Inferred, instance.IdentityAmbiguous, origin: instance.Origin);
+                Stats.UnitsMovedAll++;
+            }
+
+            foreach (var group in slot.Groups)
+            {
+                AddAnonymous(
+                    target, itemClass, group.Quantity, move.Timestamp, move.ArrivedBy, move.Succeeded,
+                    group.Inferred, group.DuplicateRisk, group.Origin);
+                Stats.UnitsMovedAll += group.Quantity;
+            }
+
+            slot.Groups.Clear();
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="where"/> is the container <paramref name="geid"/>, or sits inside
+    /// it at any depth.
+    /// </summary>
+    private bool Contains(string geid, Holding where)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        while (where.Kind == InventoryKind.Container && seen.Add(where.Key))
+        {
+            if (where.Key == geid) return true;
+            if (!_instanceAt.TryGetValue(where.Key, out var outer)) return false;
+            where = outer;
+        }
+
+        return false;
+    }
+
+    private void ApplyPurchase(MoveRecord move)
+    {
+        if (move.Failed)
+        {
+            Stats.FailedSkipped++;
+            return;
+        }
+
+        var target = new Holding(move.TargetKind, move.TargetKey);
+        if (!target.IsReal)
+        {
+            Stats.UnrealTargetSkipped++;
+            return;
+        }
+
+        Stats.UnitsBought += move.Units;
+        AddAnonymous(
+            target, move.ItemClass, move.Units, move.Timestamp, move.MoveType, move.Succeeded, inferred: false,
+            origin: ItemOrigin.Bought);
+    }
+
+    private static readonly Holding Body = new(InventoryKind.Equipped, "");
+
+    /// <summary>
+    /// One item the game listed on the player's corpse. It goes onto the corpse, and whatever
+    /// the ledger holds inside it — a backpack's contents, the magazines in armour — goes with
+    /// it without a line of its own: the game lists what hangs on the body, never what is in a
+    /// container.
+    /// <para>
+    /// The listing names entities only, so what the ledger holds on the body as a bare count
+    /// (an item equipped by class) is moved over as well: the whole body went. An entity the
+    /// ledger never placed is likely one of those counts, or of a count inside a backpack or
+    /// armour that is going over with it, so one such unit is spent for it rather than having
+    /// the item twice.
+    /// </para>
+    /// <para>
+    /// Looting the body back is an ordinary move: one that names the item, or one out of the
+    /// backpack still on the body, finds it on the corpse and takes it off.
+    /// </para>
+    /// </summary>
+    private void ApplyDeath(MoveRecord move)
+    {
+        var corpse = new Holding(InventoryKind.Corpse, move.TargetKey);
+
+        if (_contents.TryGetValue(Body, out var onBody))
+        {
+            foreach (var (itemClass, slot) in onBody)
+            {
+                if (slot.Groups.Count > 0) MergeLoose(corpse, itemClass, slot);
+            }
+        }
+
+        if (move.ItemGeid is not { } geid) return;
+
+        // PlaceInstance spends a count already on the corpse by itself; one still inside a
+        // backpack or armour is spent here.
+        // The unit spent is this entity, so it keeps how that unit was come by.
+        var origin = ItemOrigin.Unknown;
+        if (!_instanceAt.ContainsKey(geid) && SlotFor(corpse, move.ItemClass, create: false) is not { Groups.Count: > 0 })
+        {
+            origin = SpendInCarried(move.ItemClass, corpse);
+        }
+
+        _carried.Remove(geid);
+        PlaceInstance(
+            geid, move.ItemClass, corpse, move.Timestamp, move.MoveType, confirmed: true, inferred: false, origin: origin);
+        Stats.LeftOnCorpse++;
+    }
+
+    /// <summary>
+    /// Spends one unnamed unit of a class from a backpack or worn apparel that is on the player
+    /// or already on <paramref name="corpse"/>.
+    /// </summary>
+    /// <returns>How the unit spent was come by, or Unknown when none was.</returns>
+    private ItemOrigin SpendInCarried(string itemClass, Holding corpse)
+    {
+        foreach (var key in _carriedContainers)
+        {
+            if (!IsOnThePlayer(key) && !EndsAt(key, corpse)) continue;
+            if (SpendAnonymous(new Holding(InventoryKind.Container, key), itemClass, out var origin)) return origin;
+        }
+
+        return ItemOrigin.Unknown;
     }
 
     /// <summary>
@@ -774,6 +945,20 @@ public sealed class LedgerReplay
         var wanted = move.Units;
         var taken = 0;
 
+        // A listed move names a pile once, so its marked entry takes all the source holds of the
+        // class: the whole class goes, so no named unit becomes ambiguous. A box holding the
+        // target cannot go into it; it is set aside and put back.
+        // An earlier entry of the class moves its own units, and flags none for the same reason.
+        var inList = move.Action is Ingest.InventoryEventParser.ListedAction or Ingest.InventoryEventParser.ListedEarlierAction
+                     && source.IsReal && source != target;
+        var held = inList && move.Action == Ingest.InventoryEventParser.ListedAction ? SlotFor(source, move.ItemClass, create: false) : null;
+        var kept = held?.Named.Where(i => Contains(i.Geid, target)).ToList() ?? [];
+        if (held is not null)
+        {
+            held.Named.RemoveAll(kept.Contains);
+            wanted = Math.Max(wanted, held.Named.Count + held.LooseQuantity);
+        }
+
         Stats.ClassMoves++;
         Stats.ClassUnits += wanted;
 
@@ -792,17 +977,22 @@ public sealed class LedgerReplay
                 NoteCarry(pick.Geid, move.ArrivedBy);
                 PlaceInstance(
                     pick.Geid, move.ItemClass, target, move.Timestamp, move.ArrivedBy,
-                    move.Succeeded, inferred: false, ambiguous: candidates > 1 || pick.IdentityAmbiguous);
+                    move.Succeeded, inferred: false, ambiguous: (candidates > 1 && !inList) || pick.IdentityAmbiguous,
+                    origin: pick.Origin);
                 taken++;
                 Stats.UnitsFromNamed++;
             }
 
-            while (taken < wanted && TakeOne(from, inferredOnly: false))
+            while (taken < wanted && TakeOne(from, inferredOnly: false, out var origin))
             {
                 taken++;
                 Stats.UnitsFromLoose++;
-                AddAnonymous(target, move.ItemClass, 1, move.Timestamp, move.ArrivedBy, move.Succeeded, inferred: false);
+                AddAnonymous(
+                    target, move.ItemClass, 1, move.Timestamp, move.ArrivedBy, move.Succeeded, inferred: false,
+                    origin: origin);
             }
+
+            from.Named.AddRange(kept);
         }
         else if (source.IsReal)
         {
@@ -864,13 +1054,15 @@ public sealed class LedgerReplay
                 NoteCarry(pick.Geid, move.ArrivedBy);
                 PlaceInstance(
                     pick.Geid, move.ItemClass, target, move.Timestamp, move.ArrivedBy,
-                    move.Succeeded, inferred: false, ambiguous: true);
+                    move.Succeeded, inferred: false, ambiguous: true, origin: pick.Origin);
                 taken++;
             }
 
-            while (taken < wanted && TakeOne(slot, inferredOnly: false))
+            while (taken < wanted && TakeOne(slot, inferredOnly: false, out var origin))
             {
-                AddAnonymous(target, move.ItemClass, 1, move.Timestamp, move.ArrivedBy, move.Succeeded, inferred: false);
+                AddAnonymous(
+                    target, move.ItemClass, 1, move.Timestamp, move.ArrivedBy, move.Succeeded, inferred: false,
+                    origin: origin);
                 taken++;
             }
         }
@@ -897,7 +1089,7 @@ public sealed class LedgerReplay
             NoteCarry(pick.Geid, move.ArrivedBy);
             PlaceInstance(
                 pick.Geid, move.ItemClass, target, move.Timestamp, move.ArrivedBy,
-                move.Succeeded, inferred: false, ambiguous: true);
+                move.Succeeded, inferred: false, ambiguous: true, origin: pick.Origin);
             taken++;
         }
 
@@ -932,15 +1124,22 @@ public sealed class LedgerReplay
     /// it holds, but one stored in a locker is not where a shortfall elsewhere was drawn from.
     /// With no move history it has never been seen to leave the player, so it counts.
     /// </summary>
-    private bool IsOnThePlayer(string container)
+    private bool IsOnThePlayer(string container) => EndsAt(container, Body, unplacedCounts: true);
+
+    /// <summary>
+    /// Whether a carried-kind container sits in <paramref name="end"/>, directly or nested in
+    /// other carried containers. <paramref name="unplacedCounts"/> answers for one the ledger
+    /// has never placed.
+    /// </summary>
+    private bool EndsAt(string container, Holding end, bool unplacedCounts = false)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var key = container;
         while (_instanceAt.TryGetValue(key, out var at))
         {
-            if (at.Kind == InventoryKind.Equipped) return true;
+            if (at == end) return true;
 
-            // Nested in another carried container: on the player only if that one is.
+            // Nested in another carried container: there only if that one is.
             if (at.Kind != InventoryKind.Container || !_carriedContainers.Contains(at.Key) || !seen.Add(at.Key))
             {
                 return false;
@@ -949,7 +1148,7 @@ public sealed class LedgerReplay
             key = at.Key;
         }
 
-        return true;
+        return unplacedCounts;
     }
 
     private void CheckPlacement(string geid, MoveRecord move, Holding source)
@@ -967,7 +1166,6 @@ public sealed class LedgerReplay
             At = move.Timestamp,
             Actual = source,
             BelievedArrivedBy = instance.ArrivedBy,
-            BelievedMovedByUpdate = instance.MovedByUpdate,
             SamePlace = PlaceOf(believed) == PlaceOf(source),
         });
     }
@@ -1007,7 +1205,8 @@ public sealed class LedgerReplay
 
     private void PlaceInstance(
         string geid, string itemClass, Holding target, DateTimeOffset at, string moveType,
-        bool confirmed, bool inferred, bool ambiguous = false, Holding? source = null)
+        bool confirmed, bool inferred, bool ambiguous = false, Holding? source = null,
+        ItemOrigin origin = ItemOrigin.Unknown)
     {
         // Class-level and carried moves may remove the old slot before this method runs;
         // InstanceAt still identifies the entity and prevents spending an unrelated loose unit.
@@ -1017,13 +1216,17 @@ public sealed class LedgerReplay
         {
             foreach (var old in oldClasses.Values)
             {
-                if (old.Named.RemoveAll(i => i.Geid == geid) == 0) continue;
+                if (old.Named.Find(i => i.Geid == geid) is not { } previous) continue;
+                origin = Known(origin, previous.Origin);
+                old.Named.Remove(previous);
                 break;
             }
         }
 
-        if (!existed && source is { IsReal: true } from && SpendAnonymous(from, itemClass))
+        ItemOrigin spent;
+        if (!existed && source is { IsReal: true } from && SpendAnonymous(from, itemClass, out spent))
         {
+            origin = Known(origin, spent);
             // First sighting, on its way out of somewhere that held an unnamed unit of its
             // class: that unit is this entity, now named. Leaving it behind would count the
             // item twice — a drink carried out of a crate would still be in the crate too.
@@ -1034,7 +1237,11 @@ public sealed class LedgerReplay
             // First sighting of this entity. If an unnamed unit of the same class is already
             // sitting where this one is arriving, the two are almost certainly the same
             // thing being described twice — an item dragged in by class and stored by name.
-            if (SpendAnonymous(target, itemClass)) _reconciled.Add(geid);
+            if (SpendAnonymous(target, itemClass, out spent))
+            {
+                origin = Known(origin, spent);
+                _reconciled.Add(geid);
+            }
         }
 
         // A named entity coming to rest where we had earlier only *guessed* an anonymous
@@ -1046,15 +1253,23 @@ public sealed class LedgerReplay
         // counted stacks (ammo, drinks) are never touched. This catches the case the target
         // dedupe above misses: the entity was first seen somewhere else and only later
         // passed through the holding holding the guess.
-        if (!_reconciled.Contains(geid) && SpendAnonymous(target, itemClass, inferredOnly: true))
+        if (!_reconciled.Contains(geid) && SpendAnonymous(target, itemClass, out spent, inferredOnly: true))
         {
+            origin = Known(origin, spent);
             _reconciled.Add(geid);
         }
 
         SlotFor(target, itemClass, create: true)!.Named.Add(
-            new Instance(geid, itemClass, at, moveType, confirmed, ambiguous, inferred));
+            new Instance(geid, itemClass, at, moveType, confirmed, ambiguous, inferred, origin));
         _instanceAt[geid] = target;
     }
+
+    /// <summary>
+    /// The origin to keep when an entity turns out to be a unit already known some other way:
+    /// whichever of the two says something. A unit bought at a kiosk stays bought once the
+    /// game names it.
+    /// </summary>
+    private static ItemOrigin Known(ItemOrigin a, ItemOrigin b) => a != ItemOrigin.Unknown ? a : b;
 
     /// <summary>
     /// Consumes one anonymous unit of a class from a holding, used when an entity turns out
@@ -1065,10 +1280,11 @@ public sealed class LedgerReplay
     /// Only a unit that was itself inferred may be spent: never more than the stack's inferred
     /// units, however many named entities turn up.
     /// </param>
-    private bool SpendAnonymous(Holding where, string itemClass, bool inferredOnly = false)
+    private bool SpendAnonymous(Holding where, string itemClass, out ItemOrigin origin, bool inferredOnly = false)
     {
+        origin = ItemOrigin.Unknown;
         if (SlotFor(where, itemClass, create: false) is not { } slot) return false;
-        if (!TakeOne(slot, inferredOnly)) return false;
+        if (!TakeOne(slot, inferredOnly, out origin)) return false;
 
         Stats.AnonymousReconciled++;
         return true;
@@ -1078,8 +1294,9 @@ public sealed class LedgerReplay
     /// Takes one unnamed unit out of a slot. The logs never say which of several identical
     /// units left, so it comes from the newest group, as a named pick takes the newest instance.
     /// </summary>
-    private static bool TakeOne(Slot slot, bool inferredOnly)
+    private static bool TakeOne(Slot slot, bool inferredOnly, out ItemOrigin origin)
     {
+        origin = ItemOrigin.Unknown;
         var pick = -1;
         for (var i = 0; i < slot.Groups.Count; i++)
         {
@@ -1090,6 +1307,7 @@ public sealed class LedgerReplay
         if (pick < 0) return false;
 
         var group = slot.Groups[pick];
+        origin = group.Origin;
         if (group.Quantity > 1) slot.Groups[pick] = group with { Quantity = group.Quantity - 1 };
         else slot.Groups.RemoveAt(pick);
         return true;
@@ -1102,7 +1320,7 @@ public sealed class LedgerReplay
     {
         var same = slot.Groups.FindIndex(g =>
             g.Confirmed == units.Confirmed && g.Inferred == units.Inferred
-            && g.DuplicateRisk == units.DuplicateRisk && g.MovedByUpdate == units.MovedByUpdate);
+            && g.DuplicateRisk == units.DuplicateRisk && g.Origin == units.Origin);
         if (same < 0)
         {
             slot.Groups.Add(units);
@@ -1116,15 +1334,15 @@ public sealed class LedgerReplay
 
     private void AddAnonymous(
         Holding target, string itemClass, int quantity, DateTimeOffset at, string moveType,
-        bool confirmed, bool inferred, bool duplicateRisk = false)
+        bool confirmed, bool inferred, bool duplicateRisk = false, ItemOrigin origin = ItemOrigin.Unknown)
     {
         if (quantity <= 0) return;
 
         var slot = SlotFor(target, itemClass, create: true)!;
         slot.Stack = slot.Groups.Count == 0
-            ? (at, moveType, null)
+            ? (at, moveType)
             : slot.Stack with { Since = at, ArrivedBy = moveType };
-        AddGroup(slot, new Anonymous(itemClass, quantity, at, moveType, confirmed, inferred, duplicateRisk));
+        AddGroup(slot, new Anonymous(itemClass, quantity, at, moveType, confirmed, inferred, duplicateRisk, origin));
     }
 
     private Slot? SlotFor(Holding where, string itemClass, bool create)

@@ -16,7 +16,8 @@ public sealed record MoveRecord(
     string TargetKey,
     string TargetRaw,
     string? Result,
-    string? Action = null)
+    string? Action = null,
+    decimal? Price = null)
 {
     /// <summary>False only when the game explicitly said the move failed.</summary>
     public bool Failed =>
@@ -48,11 +49,26 @@ public sealed record MoveRecord(
 public readonly record struct Holding(InventoryKind Kind, string Key)
 {
     public bool IsReal => Kind is InventoryKind.Location or InventoryKind.Container
-                              or InventoryKind.Equipped or InventoryKind.World;
+                              or InventoryKind.Equipped or InventoryKind.World or InventoryKind.Corpse;
 }
 
 /// <summary>One link in the "item -> backpack -> station" chain shown to the user.</summary>
-public sealed record HoldingLink(InventoryKind Kind, string Key, string Label);
+public sealed record HoldingLink(InventoryKind Kind, string Key, string Label)
+{
+    /// <summary>
+    /// The game class this link names, when <see cref="Label"/> is built from one (a box, or the
+    /// rifle a scope is mounted on). The resolver has no item catalogue, so it labels these with
+    /// the raw class; <see cref="Named"/> lets the UI swap in the name the item column shows.
+    /// </summary>
+    public string? ItemClass { get; init; }
+
+    /// <summary>Text before the class in <see cref="Label"/>, such as "on ".</summary>
+    public string LabelPrefix { get; init; } = "";
+
+    /// <summary>The label with <see cref="ItemClass"/> replaced by <paramref name="displayName"/>'s name for it.</summary>
+    public string Named(Func<string, string> displayName) =>
+        ItemClass is { } itemClass ? LabelPrefix + displayName(itemClass) : Label;
+}
 
 public enum Confidence { Low, Medium, High }
 
@@ -78,6 +94,15 @@ public sealed record ItemHolding(
     bool IdentityAmbiguous,
     IReadOnlyList<string> Caveats)
 {
+    /// <summary>
+    /// What the item sits in directly. Unlike <see cref="Chain"/>, which walks through worn
+    /// apparel without a link, this tells an item in a backpack from the backpack itself.
+    /// </summary>
+    public Holding Holder { get; init; }
+
+    /// <summary>How the item came to the player, as far as the logs say. Shown as a tag.</summary>
+    public ItemOrigin Origin { get; init; }
+
     /// <summary>The end of the chain — the station, or the container we lost track of.</summary>
     public HoldingLink? Root => Chain.Count > 0 ? Chain[^1] : null;
 
@@ -95,6 +120,13 @@ public sealed record ItemHolding(
     /// </summary>
     public bool IsDropped => Root is { Kind: InventoryKind.World };
 
+    /// <summary>
+    /// True when the item was on the player when they died and is still on the body, loose or
+    /// inside a backpack or armour. Not all of it is lost: the respawn gives the worn gear back
+    /// (see <see cref="HoldingResolver.IsLostAtDeath"/>).
+    /// </summary>
+    public bool IsLostAtDeath => Root is { Kind: InventoryKind.Corpse };
+
     /// <summary>True when the item is in one of a ship's lockers, however deep.</summary>
     public bool IsInShip => Root is { Kind: InventoryKind.Ship };
 
@@ -109,4 +141,9 @@ public sealed record ItemHolding(
     public string Where => Chain.Count == 0
         ? "unknown"
         : string.Join(" → ", Chain.Select(c => c.Label));
+
+    /// <summary><see cref="Where"/> with item classes replaced by player-facing names.</summary>
+    public string WhereNamed(Func<string, string> displayName) => Chain.Count == 0
+        ? "unknown"
+        : string.Join(" → ", Chain.Select(c => c.Named(displayName)));
 }

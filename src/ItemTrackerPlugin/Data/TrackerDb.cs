@@ -77,9 +77,15 @@ public sealed class TrackerDb
     /// <c>first_loc_since</c>; 13 -> 14 adds <c>attachment_sighting</c>; 14 -> 15 adds
     /// <c>wiki_location</c> and <c>place_name</c>; 15 -> 16 adds <c>vehicle</c> and <c>wiki_vehicle</c>.</para>
     /// <para>16 -> 17 adds bounded, watermark-bound ingest correlation snapshots.</para>
-    /// <para>17 -> 18 adds <c>freight_total</c> and <c>log_signal</c>.</para>
+    /// <para>17 -> 18 adds <c>freight_total</c> and <c>log_signal</c> (OCRX plugin only).</para>
+    /// <para>18 -> 21 takes the standalone tracker's 18 to 20 in one step: <c>session.char_reset_at</c>,
+    /// <c>move.price</c> and <c>session.cur_landing_id</c>. The plugin's 18 and the tracker's 18 to 20
+    /// name different shapes, so the merged shape takes a number neither used: any store stamped
+    /// 18, 19 or 20 is rebuilt from the logs.</para>
+    /// <para>Any change of shape needs its own bump, even on a version not yet released: a store
+    /// already stamped with a number keeps its old shape, and every ingest pass then fails on it.</para>
     /// </summary>
-    private const int SchemaVersion = 18;
+    private const int SchemaVersion = 21;
 
     public void Initialize()
     {
@@ -179,9 +185,11 @@ public sealed class TrackerDb
             last_ts      TEXT,
             byte_offset  INTEGER NOT NULL DEFAULT 0,
             complete     INTEGER NOT NULL DEFAULT 0,
-            -- Running count of UnrecognisedMove lines seen across every ingest pass over
-            -- this file. Added to, never overwritten, so it keeps growing as a live file
-            -- does instead of resetting on each pass.
+            -- Running count of move lines the parser could not fully read across every
+            -- ingest pass over this file: UnrecognisedMove lines, plus drags the game cut
+            -- short inside their item list (IngestStats.MovesCutShort). Added to, never
+            -- overwritten, so it keeps growing as a live file does instead of resetting on
+            -- each pass.
             unrecognised INTEGER NOT NULL DEFAULT 0,
             -- Timestamp of the newest well-formed log line in the file, independent of the
             -- inception-date filter. Unlike last_line_ts, first_ts is also captured before
@@ -196,14 +204,18 @@ public sealed class TrackerDb
             -- it every container opened afterwards goes unplaced.
             cur_loc_id    TEXT,
             cur_loc_since TEXT,
-            -- The game build that wrote the file. A change of build is a game update, and
-            -- updates move stored items server-side without a single log line: after build
-            -- 12519617 every item checked had been moved to where the player next spawned.
+            -- The landing zone cur_loc_id sits in, where a purchase is delivered.
+            cur_landing_id TEXT,
+            -- The game build that wrote the file. A change of build is a game update.
             build         INTEGER,
-            -- Where the player first stood in this file: the spawn. The first session of a
-            -- new build spawned where the update moved the player's stored items to.
+            -- Where the player first stood in this file: the spawn. After a character reset
+            -- it is the home location the player chose, where the reset moved their items.
             first_loc_id    TEXT,
-            first_loc_since TEXT
+            first_loc_since TEXT,
+            -- When the character creator opened before the player first spawned in this file:
+            -- a character reset. The server moves every stored item to the new home location
+            -- and logs none of it, so this is the only trace of that move.
+            char_reset_at   TEXT
         );
 
         -- Bounded parser correlation state is committed with the matching byte watermark.
@@ -245,10 +257,12 @@ public sealed class TrackerDb
             tgt_kind    TEXT,
             tgt_key     TEXT,
             caller      TEXT,
-            -- The Queued line's action[], when it is anything but None. Only "Carry" is seen:
-            -- an item picked into the player's hand, which the ledger treats as on the player.
+            -- "Carry", from the Queued line's action[]: picked into the hand, so on the player.
+            -- "Listed"/"ListedEarlier", set at ingest: a class's last/earlier entries in a list.
             action      TEXT,
             result      TEXT,
+            -- What a Buy cost, in aUEC, for the whole amount. NULL for every other move.
+            price       REAL,
             UNIQUE(session_id, line_offset, item_ix)
         );
 
@@ -281,7 +295,7 @@ public sealed class TrackerDb
 
         -- Ships, by geid. class_name comes from the line written when the player leaves a pilot
         -- seat; retrieved_* from the one written when the ship is called out of storage, which
-        -- happens where the player stands. A ship's lockers are linked to it by class only.
+        -- happens where the player stands. A ship's lockers are tied to it by geid (see ShipFleet).
         CREATE TABLE IF NOT EXISTS vehicle (
             geid             TEXT PRIMARY KEY,
             class_name       TEXT,

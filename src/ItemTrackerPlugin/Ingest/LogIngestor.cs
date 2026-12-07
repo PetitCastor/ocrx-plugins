@@ -39,12 +39,27 @@ public sealed record IngestStats
     /// </summary>
     public int UnrecognisedMoves { get; set; }
 
+    /// <summary>
+    /// Multi-select drags whose line the game cut short inside the item list: the items
+    /// before the cut are recorded, the rest moved without the log naming them. Not a
+    /// grammar change, so kept apart from <see cref="UnrecognisedMoves"/>, but stored in the
+    /// same per-file counter: either way tracking is incomplete.
+    /// </summary>
+    public int MovesCutShort { get; set; }
+
     /// <summary>Instance-level store lines recorded. Kept apart from <see cref="MovesInserted"/>:
     /// one usually doubles a Queued line for the same action.</summary>
     public int StoresRecorded { get; set; }
 
     /// <summary>Ships flown or retrieved: each says which ship a locker belongs to, or where it is.</summary>
     public int VehiclesSeen { get; set; }
+
+    /// <summary>Items recorded as left on the player's corpse when they died.</summary>
+    public int DeathItemsRecorded { get; set; }
+
+    /// <summary>Purchases at a shop kiosk recorded, and kiosk answers matched to one.</summary>
+    public int PurchasesRecorded { get; set; }
+    public int PurchasesAnswered { get; set; }
 
     /// <summary>Files this pass could not read; their stored offsets remain due for retry.</summary>
     public List<string> FileErrors { get; } = [];
@@ -60,7 +75,8 @@ public sealed record IngestStats
     public bool ChangedHoldings =>
         MovesInserted > 0 || StoresRecorded > 0 || CompletionsApplied > 0 || ContainersIdentified > 0 ||
         CapacitiesSeen > 0 || LocationsNamed > 0 || LocationConflicts > 0 || GeidsRecovered > 0 ||
-        AttachmentsSeen > 0 || RequestsLost > 0 || UnrecognisedMoves > 0 || VehiclesSeen > 0;
+        AttachmentsSeen > 0 || RequestsLost > 0 || UnrecognisedMoves > 0 || MovesCutShort > 0 ||
+        VehiclesSeen > 0 || DeathItemsRecorded > 0 || PurchasesRecorded > 0 || PurchasesAnswered > 0;
 }
 
 /// <summary>
@@ -195,7 +211,7 @@ public sealed class LogIngestor(TrackerDb db, string logDir, DateTimeOffset? fro
         // Isolates this pass's contribution so it can be added to the session's running
         // total below, rather than overwriting it — the counter must survive across every
         // ingest pass over a live, growing file.
-        var unrecognisedBefore = stats.UnrecognisedMoves;
+        var unrecognisedBefore = stats.UnrecognisedMoves + stats.MovesCutShort;
 
         foreach (var line in reader.ReadLines(file.Path))
         {
@@ -237,11 +253,11 @@ public sealed class LogIngestor(TrackerDb db, string logDir, DateTimeOffset? fro
         // A rotated file is finished: nothing still waiting in it will ever be processed.
         if (!file.IsLive) stats.RequestsLost += VoidUnprocessed(cn, tx, session.Id, before: null);
 
-        var unrecognisedThisPass = stats.UnrecognisedMoves - unrecognisedBefore;
+        var unrecognisedThisPass = stats.UnrecognisedMoves + stats.MovesCutShort - unrecognisedBefore;
         SaveSession(
             cn, tx, session.Id, reader.Offset, firstTs, lastTs, newestLineTs, unrecognisedThisPass,
             state.CurrentLocation, state.FirstLocation, session.Build ?? LogFileLocator.BuildOf(file.Path),
-            complete: !file.IsLive);
+            state.CharacterResetAt, complete: !file.IsLive);
         SaveCorrelationState(cn, tx, session.Id, reader.Offset, state);
         tx.Commit();
 
@@ -324,11 +340,17 @@ public sealed class LogIngestor(TrackerDb db, string logDir, DateTimeOffset? fro
             {
                 ObserveRequest(batch.RequestNo, state, lineOffset);
                 state.MoveByRequest.Remove(batch.RequestNo);
+                var betweenGrids = batch.MoveType == "Move" && batch.Source.Raw != batch.Target.Raw &&
+                                   InventoryEventParser.IsGrid(batch.Source) && InventoryEventParser.IsGrid(batch.Target);
                 for (var i = 0; i < batch.ItemClasses.Count; i++)
                 {
                     var one = new ItemMoved(
                         batch.Timestamp, batch.RequestNo, Player: "", PlayerId: "", batch.MoveType,
-                        batch.Source, batch.Target, batch.ItemClasses[i], ItemGeid: null, Amount: 1);
+                        batch.Source, batch.Target, batch.ItemClasses[i], ItemGeid: null, Amount: 1,
+                        Action: !betweenGrids ? null
+                            : batch.ItemClasses.Skip(i + 1).Contains(batch.ItemClasses[i])
+                                ? InventoryEventParser.ListedEarlierAction
+                                : InventoryEventParser.ListedAction);
 
                     var normalized = InventoryEventParser.Normalize(one, batch.Caller);
                     if (normalized is null) continue;
@@ -337,6 +359,21 @@ public sealed class LogIngestor(TrackerDb db, string logDir, DateTimeOffset? fro
                 }
 
                 stats.BatchMovesExpanded++;
+                if (batch.ListCut) stats.MovesCutShort++;
+                break;
+            }
+
+            // A move-all names nothing, so it is stored as one row with no class; the replay
+            // moves whatever the source holds at that point. Its completion line settles it
+            // like any other request.
+            case MoveAllRequested all:
+            {
+                ObserveRequest(all.RequestNo, state, lineOffset);
+                state.MoveByRequest.Remove(all.RequestNo);
+                var everything = new ItemMoved(
+                    all.Timestamp, all.RequestNo, Player: "", PlayerId: "", MoveAllMove,
+                    all.Source, all.Target, ItemClass: "", ItemGeid: null, Amount: 1);
+                Record(cn, tx, sessionId, lineOffset, everything, all.Caller, state, stats);
                 break;
             }
 
@@ -410,6 +447,62 @@ public sealed class LogIngestor(TrackerDb db, string logDir, DateTimeOffset? fro
                 TouchContainer(cn, tx, stored.Target, stored.Timestamp, state.CurrentLocation);
                 break;
             }
+
+            // The player died and left a body. Each item it lists is recorded as a move onto
+            // that body, so it leaves the player like any other move, and whatever sits inside
+            // it — the backpack's contents — goes with it. The character itself (body, head,
+            // mobiGlas) is not an item, and a part stays on the item it belongs to.
+            case CorpseItemListed corpse:
+            {
+                if (AttachmentSeen.IsCharacterPort(corpse.Port) || AttachmentSeen.IsPartPort(corpse.Port)) break;
+
+                var died = new ItemMoved(
+                    corpse.Timestamp, RequestNo: 0, Player: "", PlayerId: "", MoveType: DeathMove,
+                    InventoryRef.Equipped, InventoryRef.CorpseAt(corpse.Timestamp, state.CurrentLocation?.LocationId),
+                    corpse.ClassName, corpse.Geid, Amount: 1);
+
+                if (InsertMove(cn, tx, sessionId, lineOffset, died, caller: null, itemIx: 0) is not null)
+                {
+                    stats.DeathItemsRecorded++;
+                }
+                break;
+            }
+
+            // A purchase lands in the station inventory of the landing zone the player is in:
+            // no line says so, but every bought item in the logs is next moved out of exactly
+            // that inventory (see ShopItemBought and PlayerLocation.DeliveryId). Recorded
+            // unconfirmed until the shop answers. With no tracked place the purchase is still
+            // recorded, with nowhere to put it.
+            case ShopItemBought bought:
+            {
+                var target = state.CurrentLocation is { } standing
+                    ? InventoryRef.LocationOf(bought.PlayerId, standing.DeliveryId)
+                    : InventoryRef.Invalid;
+
+                var buy = new ItemMoved(
+                    bought.Timestamp, RequestNo: 0, Player: "", PlayerId: bought.PlayerId, MoveType: BuyMove,
+                    InventoryRef.ShopAt(bought.ShopId, bought.ShopName), target, bought.ItemClass, ItemGeid: null,
+                    Amount: bought.Quantity, Price: bought.Price);
+
+                if (InsertMove(cn, tx, sessionId, lineOffset, buy, caller: null, itemIx: 0) is not null)
+                {
+                    stats.PurchasesRecorded++;
+                }
+
+                // The log-gap signal (OCRX plugin) keeps the line as read, beside the ledger move.
+                if (RecordSignal(cn, tx, sessionId, lineOffset, "shop_buy", bought.Timestamp, bought.ShopName,
+                        FormattableString.Invariant($"{bought.ItemClass} x{bought.Quantity}") +
+                        (bought.Price is { } price ? FormattableString.Invariant($" @ {price:0.##}") : "")))
+                    stats.SignalsRecorded++;
+                break;
+            }
+
+            case ShopBuyAnswered answer:
+                if (AnswerPurchase(cn, tx, sessionId, lineOffset, answer)) stats.PurchasesAnswered++;
+                if (RecordSignal(cn, tx, sessionId, lineOffset, "shop_flow", answer.Timestamp, answer.ShopName,
+                        $"Buying: {answer.Result} ({answer.KioskState})"))
+                    stats.SignalsRecorded++;
+                break;
 
             case AttachmentSeen worn:
                 // A local line is the client predicting an equip still in flight; the
@@ -508,19 +601,6 @@ public sealed class LogIngestor(TrackerDb db, string logDir, DateTimeOffset? fro
                     stats.SignalsRecorded++;
                 break;
 
-            case ShopBuyRequested buy:
-                if (RecordSignal(cn, tx, sessionId, lineOffset, "shop_buy", buy.Timestamp, buy.ShopName,
-                        FormattableString.Invariant($"{buy.ItemName} x{buy.Quantity}") +
-                        (buy.Price is { } price ? FormattableString.Invariant($" @ {price:0.##}") : "")))
-                    stats.SignalsRecorded++;
-                break;
-
-            case ShopFlowResolved flow:
-                if (RecordSignal(cn, tx, sessionId, lineOffset, "shop_flow", flow.Timestamp, flow.ShopName,
-                        $"{flow.Type}: {flow.Result} ({flow.KioskState})"))
-                    stats.SignalsRecorded++;
-                break;
-
             // A drag says how big both ends are. For a crate the game never names, that size
             // is the only thing there is to call it by, and hovering over it proves reach.
             case ContainerCapacitySeen cap:
@@ -542,7 +622,8 @@ public sealed class LogIngestor(TrackerDb db, string logDir, DateTimeOffset? fro
                          : null;
                 if (here is not null)
                 {
-                    state.CurrentLocation = new PlayerLocation(here, change.Timestamp);
+                    state.CurrentLocation = new PlayerLocation(
+                        here, change.Timestamp, change.NewLandingId != "0" ? change.NewLandingId : null);
                     state.FirstLocation ??= state.CurrentLocation;
                     RecordArrival(cn, tx, here, change.Timestamp, state, stats);
                 }
@@ -558,6 +639,12 @@ public sealed class LogIngestor(TrackerDb db, string logDir, DateTimeOffset? fro
 
             case QuantumArrived arrived:
                 state.QuantumArrivedAt = arrived.Timestamp;
+                break;
+
+            // Only before the first spawn: that is where a reset puts the creator. SaveSession
+            // applies the same rule against the store, for a pass that resumed after the spawn.
+            case CharacterCreatorOpened opened:
+                if (state.FirstLocation is null) state.CharacterResetAt ??= opened.Timestamp;
                 break;
 
             // ...and the name in the next request, usually within a couple of seconds.
@@ -888,6 +975,9 @@ public sealed class LogIngestor(TrackerDb db, string logDir, DateTimeOffset? fro
         /// </summary>
         public PlayerLocation? FirstLocation { get; set; }
 
+        /// <summary>When this pass saw the character creator open before any spawn: a reset.</summary>
+        public DateTimeOffset? CharacterResetAt { get; set; }
+
         /// <summary>The quantum destination last selected, and when the drive arrived at it.</summary>
         public string? QuantumTarget { get; set; }
         public DateTimeOffset? QuantumArrivedAt { get; set; }
@@ -977,7 +1067,7 @@ public sealed class LogIngestor(TrackerDb db, string logDir, DateTimeOffset? fro
         using (var sel = cn.CreateCommand())
         {
             sel.CommandText = """
-                SELECT id, byte_offset, complete, first_ts, cur_loc_id, cur_loc_since, build
+                SELECT id, byte_offset, complete, first_ts, cur_loc_id, cur_loc_since, build, cur_landing_id
                 FROM session WHERE path = $p
                 """;
             sel.Parameters.AddWithValue("$p", path);
@@ -991,7 +1081,8 @@ public sealed class LogIngestor(TrackerDb db, string logDir, DateTimeOffset? fro
                     r.IsDBNull(3) ? null : ParseIso(r.GetString(3)),
                     r.IsDBNull(4) || r.IsDBNull(5)
                         ? null
-                        : new PlayerLocation(r.GetString(4), ParseIso(r.GetString(5))),
+                        : new PlayerLocation(
+                            r.GetString(4), ParseIso(r.GetString(5)), r.IsDBNull(7) ? null : r.GetString(7)),
                     r.IsDBNull(6) ? null : r.GetInt32(6));
             }
         }
@@ -1053,7 +1144,7 @@ public sealed class LogIngestor(TrackerDb db, string logDir, DateTimeOffset? fro
                 UPDATE session
                 SET byte_offset = 0, first_ts = NULL, last_ts = NULL, complete = 0,
                     unrecognised = 0, last_line_ts = NULL, cur_loc_id = NULL, cur_loc_since = NULL,
-                    build = NULL, first_loc_id = NULL, first_loc_since = NULL
+                    build = NULL, first_loc_id = NULL, first_loc_since = NULL, char_reset_at = NULL
                 WHERE id = $s
                 """;
             reset.Parameters.AddWithValue("$s", session.Id);
@@ -1358,12 +1449,19 @@ public sealed class LogIngestor(TrackerDb db, string logDir, DateTimeOffset? fro
         PlayerLocation? currentLocation,
         PlayerLocation? firstLocation,
         int? build,
+        DateTimeOffset? characterResetAt,
         bool complete)
     {
         using var cmd = cn.CreateCommand();
         cmd.Transaction = tx;
+
+        // Every right-hand side reads the row as it was before this UPDATE, so the reset is
+        // kept only when the store had no spawn yet: a pass that resumed after the spawn, with
+        // no FirstLocation of its own, cannot record a later visit to the creator as a reset.
         cmd.CommandText = """
             UPDATE session SET
+                char_reset_at = CASE WHEN char_reset_at IS NULL AND first_loc_id IS NULL
+                                     THEN $r ELSE char_reset_at END,
                 byte_offset   = $o,
                 complete      = $c,
                 first_ts      = COALESCE(first_ts, $f),
@@ -1372,7 +1470,8 @@ public sealed class LogIngestor(TrackerDb db, string logDir, DateTimeOffset? fro
                 unrecognised  = unrecognised + $u,
                 cur_loc_id    = $loc,
                 cur_loc_since = $locs,
-                build         = COALESCE(build, $b),
+                cur_landing_id = $land,
+                build        = COALESCE(build, $b),
                 first_loc_since = CASE WHEN first_loc_id IS NULL THEN $fls ELSE first_loc_since END,
                 first_loc_id    = COALESCE(first_loc_id, $fl)
             WHERE id = $i
@@ -1385,9 +1484,11 @@ public sealed class LogIngestor(TrackerDb db, string logDir, DateTimeOffset? fro
         cmd.Parameters.AddWithValue("$u", unrecognisedDelta);
         cmd.Parameters.AddWithValue("$loc", (object?)currentLocation?.LocationId ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$locs", Iso(currentLocation?.Since));
+        cmd.Parameters.AddWithValue("$land", (object?)currentLocation?.LandingId ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$b", (object?)build ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$fl", (object?)firstLocation?.LocationId ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$fls", Iso(firstLocation?.Since));
+        cmd.Parameters.AddWithValue("$r", Iso(characterResetAt));
         cmd.Parameters.AddWithValue("$i", id);
         cmd.ExecuteNonQuery();
     }
@@ -1407,9 +1508,9 @@ public sealed class LogIngestor(TrackerDb db, string logDir, DateTimeOffset? fro
             INSERT OR IGNORE INTO move(
                 session_id, line_offset, item_ix, request_no, ts, player, player_id, move_type,
                 item_class, item_geid, amount,
-                src_raw, src_kind, src_key, tgt_raw, tgt_kind, tgt_key, caller, action)
+                src_raw, src_kind, src_key, tgt_raw, tgt_kind, tgt_key, caller, action, price)
             VALUES($s, $o, $ix, $r, $ts, $p, $pid, $mt, $ic, $ig, $amt,
-                   $sr, $sk, $skey, $tr, $tk, $tkey, $c, $act);
+                   $sr, $sk, $skey, $tr, $tk, $tkey, $c, $act, $price);
             SELECT CASE WHEN changes() = 0 THEN NULL ELSE last_insert_rowid() END;
             """;
         cmd.Parameters.AddWithValue("$s", sessionId);
@@ -1431,6 +1532,7 @@ public sealed class LogIngestor(TrackerDb db, string logDir, DateTimeOffset? fro
         cmd.Parameters.AddWithValue("$tkey", move.Target.HoldingKey);
         cmd.Parameters.AddWithValue("$c", (object?)caller ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$act", (object?)move.Action ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$price", move.Price is { } price ? (double)price : DBNull.Value);
 
         var result = cmd.ExecuteScalar();
         return result is null or DBNull ? null : Convert.ToInt64(result);
@@ -1498,6 +1600,56 @@ public sealed class LogIngestor(TrackerDb db, string logDir, DateTimeOffset? fro
 
     /// <summary>What a request the server never processed is recorded as.</summary>
     public const string LostResult = "lost";
+
+    /// <summary>
+    /// The move type of an item left on the player's corpse. No request carries it: the game
+    /// moved the item itself, so nothing ever confirms or fails it.
+    /// </summary>
+    public const string DeathMove = "Death";
+
+    /// <summary>
+    /// The move type of an item bought at a shop kiosk. No inventory request carries it: the
+    /// shop's own answer confirms or fails it.
+    /// </summary>
+    public const string BuyMove = "Buy";
+
+    /// <summary>
+    /// The move type of a move-all (<see cref="MoveAllRequested"/>): everything in the source
+    /// went to the target. Its row has an empty item class, since the log names no item.
+    /// </summary>
+    public const string MoveAllMove = "MoveAll";
+
+    /// <summary>How long after a purchase the shop's answer may come and still be its answer.</summary>
+    private static readonly TimeSpan ShopAnswerWindow = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// Settles the newest unanswered purchase from the same shop, written before this line and
+    /// within <see cref="ShopAnswerWindow"/>. Read from the store rather than carried in the
+    /// session state, so a pass that resumes between the two lines still pairs them.
+    /// </summary>
+    private static bool AnswerPurchase(
+        SqliteConnection cn, SqliteTransaction tx, long sessionId, long lineOffset, ShopBuyAnswered answer)
+    {
+        using var cmd = cn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            UPDATE move SET result = $r
+            WHERE id = (
+                SELECT id FROM move
+                WHERE session_id = $s AND move_type = $buy AND result IS NULL
+                  AND line_offset < $o AND src_raw LIKE $shop AND ts >= $from AND ts <= $to
+                ORDER BY line_offset DESC
+                LIMIT 1)
+            """;
+        cmd.Parameters.AddWithValue("$r", answer.Succeeded ? "succeed" : "failed");
+        cmd.Parameters.AddWithValue("$s", sessionId);
+        cmd.Parameters.AddWithValue("$buy", BuyMove);
+        cmd.Parameters.AddWithValue("$o", lineOffset);
+        cmd.Parameters.AddWithValue("$shop", answer.ShopId + ":Shop:%");
+        cmd.Parameters.AddWithValue("$from", Iso(answer.Timestamp - ShopAnswerWindow));
+        cmd.Parameters.AddWithValue("$to", Iso(answer.Timestamp));
+        return cmd.ExecuteNonQuery() > 0;
+    }
 
     /// <summary>
     /// Marks every request of the session still without a result as lost, up to

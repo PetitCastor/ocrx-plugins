@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 using ItemTrackerPlugin.Model;
 using ItemTrackerPlugin.Naming;
@@ -30,10 +31,17 @@ public static partial class InventoryEventParser
     /// <para>4 -> 5: a closed connection voids the requests the server never processed.</para>
     /// <para>5 -> 6: a drop records the location it fell in.</para>
     /// <para>6 -> 7: ship lockers are named, and ships flown and retrieved are recorded.</para>
-    /// <para>7 -> 8: freight totals, stack presses, inventory open/close and shop buys are recorded.</para>
-    /// <para>8 -> 9: an inventory open inside a station names the station, not the sub-location.</para>
+    /// <para>7 -> 8: a multi-select drag whose line the game cut short is still read.</para>
+    /// <para>8 -> 9: the character creator opening before the first spawn marks a character reset.</para>
+    /// <para>9 -> 10: what was on the player when they died is left on their corpse.</para>
+    /// <para>10 -> 11: a purchase at a shop kiosk puts the item in the station the player is at.</para>
+    /// <para>11 -> 12: a move-all, whose line names no item, moves what the source was known to hold.</para>
+    /// <para>12 -> 13: a listed move carries its class's whole stack, not one unit per entry.</para>
+    /// <para>13 -> 14 (OCRX plugin): freight totals, stack presses and inventory open/close are
+    /// recorded, an inventory open inside a station names the station, and a kiosk buy and its answer
+    /// are also kept as <c>shop_buy</c> / <c>shop_flow</c> signals.</para>
     /// </summary>
-    public const int Version = 9;
+    public const int Version = 14;
 
     /// <summary>
     /// Move types that never change where an item is held: pure reads, and the
@@ -49,6 +57,20 @@ public static partial class InventoryEventParser
     /// was dropped, and the item stayed in its container forever.
     /// </summary>
     public const string CarryAction = "Carry";
+
+    /// <summary>
+    /// Marks the last entry of each class in a listed move between two grids. The list names a
+    /// pile once and never says how many units it holds, so the replay moves what the source
+    /// holds of that class.
+    /// </summary>
+    public const string ListedAction = "Listed";
+
+    /// <summary>
+    /// Marks the earlier entries of a class in the same listed move. They move their own units;
+    /// the mark only keeps them from flagging named units ambiguous, since the whole class leaves
+    /// with the last entry (unless a spawn names that one, which then moves alone).
+    /// </summary>
+    public const string ListedEarlierAction = "ListedEarlier";
 
     /// <summary>Callers that mean the item went onto the player's body rather than into a grid.</summary>
     private static bool IsAttachCaller(string? caller) =>
@@ -84,6 +106,22 @@ public static partial class InventoryEventParser
         @"ItemClass\[(?<class>[^\]]*)\].*?Caller\[(?<caller>[^\]]*)\]",
         RegexOptions.CultureInvariant)]
     private static partial Regex AddMoveLoose();
+
+    /// <summary>
+    /// An Add-move line the game cut short. Game.log keeps at most 1023 characters of a line
+    /// from its <c>[Notice]</c> onward: past that it writes the first 1020 and appends
+    /// <c>...</c>, with no setting to raise the limit. A multi-select drag of about 25 items is
+    /// enough to push <c>Caller[...]</c>, and often <c>StoredEntity[...]</c>, off the end, and
+    /// one of about 30 cuts into the class list itself. Only a bracketed list is accepted
+    /// here; the class text runs to the cut and <see cref="ParseCutAddMove"/> decides how much
+    /// of it survived.
+    /// </summary>
+    [GeneratedRegex(
+        @"^New [Rr]equest\[(?<req>\d+)\] Player\[[^\]]*\] Type\[(?<type>[^\]]*)\] " +
+        @"SourceInventory\[(?<srcinv>[^\]]*)\] TargetInventory\[(?<tgtinv>[^\]]*)\] " +
+        @"ItemClass\[(?<class>\[.*)\.\.\.\s*$",
+        RegexOptions.CultureInvariant)]
+    private static partial Regex AddMoveCut();
 
     /// <summary>
     /// The canary for grammar drift: any line that carries every visible sign of being an
@@ -192,25 +230,44 @@ public static partial class InventoryEventParser
     [GeneratedRegex(@"^Player\[[^\]]*\] terminating access to \[(?<inv>[^\]]*)\]", RegexOptions.CultureInvariant)]
     private static partial Regex TerminateAccess();
 
-    // Sending SShopBuyRequest - playerId[n] shopId[n] shopName[SCShop_Cargo_Office] kioskId[n] client_price[19175.000000]
-    //   itemClassGUID[guid] itemName[grin_tractor_01] quantity[1]
+    // <Adding non kept item [CSCActorCorpseUtils::PopulateItemPortForItemRecoveryEntitlement]>
+    //   Item 'cls_geid - Class(cls) - Context(...) - Socpak()', Recorded data is: Port Name 'backpack', ...
     [GeneratedRegex(
-        @"^Sending SShopBuyRequest - .*?shopName\[(?<shop>[^\]]*)\].*?client_price\[(?<price>[^\]]*)\].*?" +
-        @"itemName\[(?<item>[^\]]*)\] quantity\[(?<qty>\d+)\]",
+        @"^Item '(?<entity>[^ ']+) - Class\((?<cls>[^)]*)\).*?Port Name '(?<port>[^']*)'",
+        RegexOptions.CultureInvariant)]
+    private static partial Regex CorpseItem();
+
+    /// <summary>
+    /// The function that writes a corpse line. The tag around it reads "Adding non kept item";
+    /// only the function name is matched, so a "kept" sibling would be read the same way.
+    /// </summary>
+    private const string CorpseUtils = "CSCActorCorpseUtils::PopulateItemPortForItemRecoveryEntitlement";
+
+    // Sending SShopBuyRequest - playerId[..] shopId[..] shopName[..] kioskId[..] client_price[9083.000000]
+    //   itemClassGUID[..] itemName[behr_rifle_ballistic_03_mag] quantity[31]
+    [GeneratedRegex(
+        @"^Sending SShopBuyRequest - playerId\[(?<pid>\d+)\] shopId\[(?<shop>\d+)\] shopName\[(?<name>[^\]]*)\] " +
+        @"kioskId\[\d+\] client_price\[(?<price>[^\]]*)\] itemClassGUID\[[^\]]*\] itemName\[(?<item>[^\]]+)\] " +
+        @"quantity\[(?<qty>\d+)\]",
         RegexOptions.CultureInvariant)]
     private static partial Regex ShopBuy();
 
-    // Received ShopFlowResponse - playerId[n] shopId[n] shopName[X] kioskId[n] kioskState[BuyRequestProcessing] result[Success] type[Buying]
+    // Received ShopFlowResponse - playerId[..] shopId[..] shopName[..] kioskId[..] kioskState[..] result[Success] type[Buying]
     [GeneratedRegex(
-        @"^Received ShopFlowResponse - .*?shopName\[(?<shop>[^\]]*)\].*?kioskState\[(?<state>[^\]]*)\] " +
-        @"result\[(?<result>[^\]]*)\] type\[(?<type>[^\]]*)\]",
+        @"^Received ShopFlowResponse - playerId\[\d+\] shopId\[(?<shop>\d+)\] shopName\[(?<name>[^\]]*)\] .*?" +
+        @"kioskState\[(?<state>[^\]]*)\] result\[(?<result>[^\]]*)\] type\[Buying\]",
         RegexOptions.CultureInvariant)]
-    private static partial Regex ShopFlow();
+    private static partial Regex ShopAnswer();
+
+    /// <summary>The kiosk's two lines. A bar or vending machine writes from another component.</summary>
+    private const string KioskBuy = "CEntityComponentShopUIProvider::SendShopBuyRequest";
+    private const string KioskAnswer = "CEntityComponentShopUIProvider::RmShopFlowResponse";
 
     public static InventoryEvent? Parse(LogLine line)
     {
         var ev = line.EventName switch
         {
+            _ when line.EventName.Contains(CorpseUtils, StringComparison.Ordinal) => ParseCorpseItem(line),
             "InventoryManagementRequest" or "Inventory Mgmt Request Queued" => ParseQueued(line),
             "Add Inventory Management Move" => ParseAddMove(line),
             "Player Inventory Request Complete" => ParsePlayerComplete(line),
@@ -229,9 +286,10 @@ public static partial class InventoryEventParser
             "Vehicle Control Flow" => ParseVehicleFlown(line),
             "InventoryManagement" => ParseFreightPage(line),
             "Request Terminate Access To Inventory" => ParseTerminateAccess(line),
-            "CEntityComponentShopUIProvider::SendShopBuyRequest" => ParseShopBuy(line),
-            "CEntityComponentShopUIProvider::RmShopFlowResponse" => ParseShopFlow(line),
             "CEntityComponentShipListProvider::SetVehicleSpawningInformations" => ParseVehicleRetrieved(line),
+            "CreateChannel" or "ReuseChannel" => ParseChannel(line),
+            KioskBuy => ParseShopBuy(line),
+            KioskAnswer => ParseShopAnswer(line),
 
             // An event tag we have never seen dispatch to a move parser at all — most likely
             // the queued-tag rename happening again under a name this build doesn't know
@@ -324,6 +382,10 @@ public static partial class InventoryEventParser
             m.Groups["action"].Value is "" or "None" ? null : m.Groups["action"].Value);
     }
 
+    /// <summary>A station's inventory or a container: the two ends a move-all is seen between.</summary>
+    internal static bool IsGrid(InventoryRef inventory) =>
+        inventory.Kind is InventoryKind.Location or InventoryKind.Container;
+
     private static bool IsBlank(string value) =>
         value is "" or "NULL" or "NONE" or "null" or "none";
 
@@ -359,15 +421,7 @@ public static partial class InventoryEventParser
     {
         var m = AddMove().Match(line.Rest);
         if (!m.Success) m = AddMoveLoose().Match(line.Rest);
-        if (!m.Success)
-        {
-            // Both shapes failed. If the line still opens with "New request[" / "New
-            // Request[" it is a request line whose body changed underneath us, not some
-            // unrelated line dispatched here by mistake.
-            return LooksLikeRequest().IsMatch(line.Rest)
-                ? new UnrecognisedMove(line.Timestamp, line.EventName)
-                : null;
-        }
+        if (!m.Success) return ParseCutAddMove(line);
 
         var moveType = m.Groups["type"].Value;
         if (IsNonRelocating(moveType)) return null;
@@ -377,16 +431,23 @@ public static partial class InventoryEventParser
         var requestNo = int.Parse(m.Groups["req"].Value);
         var source = InventoryRef.Parse(m.Groups["srcinv"].Value);
 
+        // A move with no class and no entity at all is the move-all button: everything in the
+        // source went to the target, and neither this line nor its Queued counterpart says
+        // what that was. Only seen between a station and a container; a body or corpse end
+        // would be something else, and is left to the paths that already handle those.
+        if (moveType == "Move" && IsBlank(itemClass) && line.Rest.Contains("StoredEntity[NULL]", StringComparison.Ordinal))
+        {
+            var target = InventoryRef.Parse(m.Groups["tgtinv"].Value);
+            if (IsGrid(source) && IsGrid(target) && source.Raw != target.Raw)
+                return new MoveAllRequested(line.Timestamp, requestNo, source, target, caller);
+        }
+
         // A bracketed list is a multi-select drag, and this line is its only record: the
         // Queued counterpart degenerates to Source[NULL] / Item[NONE]. Type[Store] is
         // excluded because its inventories are inverted here relative to the Queued line.
         if (itemClass.StartsWith('[') && moveType != "Store")
         {
-            var classes = BatchClass().Matches(itemClass)
-                .Select(x => x.Groups["cls"].Value.Trim())
-                .Where(x => x.Length > 0 && x is not ("NULL" or "NONE"))
-                .ToList();
-
+            var classes = BatchClasses(itemClass);
             if (classes.Count > 0)
             {
                 return new MoveBatchRequested(
@@ -397,6 +458,80 @@ public static partial class InventoryEventParser
 
         return new MoveRequested(line.Timestamp, requestNo, moveType, source, itemClass, caller);
     }
+
+    /// <summary>
+    /// The second chance for an Add-move line neither full shape could read: one the game cut
+    /// short (see <see cref="AddMoveCut"/>). Only a multi-select batch into a real inventory is
+    /// recovered: Caller only matters when the target is INVALID, where AttachItem turns the
+    /// batch into an equip, so losing it there loses nothing. Every other cut line is still
+    /// flagged: a batch onto the body or a single-class line needs its Caller to tell an equip
+    /// from a drag, and a Store has its own Queued lines.
+    /// </summary>
+    private static InventoryEvent? ParseCutAddMove(LogLine line)
+    {
+        var m = AddMoveCut().Match(line.Rest);
+        if (!m.Success)
+        {
+            // Every shape failed. If the line still opens with "New request[" / "New
+            // Request[" it is a request line whose body changed underneath us, not some
+            // unrelated line dispatched here by mistake.
+            return LooksLikeRequest().IsMatch(line.Rest)
+                ? new UnrecognisedMove(line.Timestamp, line.EventName)
+                : null;
+        }
+
+        // A line that merely ends in "..." is not a cut one: only a line the game actually cut
+        // is as long as the limit. A shorter one failed the full shapes for some other reason,
+        // which is what the canary is for. (A whole Caller[...] needs no check here:
+        // AddMoveLoose already reads any line that still has one.)
+        if (!WasCutByGame(line)) return new UnrecognisedMove(line.Timestamp, line.EventName);
+
+        var moveType = m.Groups["type"].Value;
+        if (IsNonRelocating(moveType)) return null;
+
+        // INVALID is an equip only when Caller says AttachItem, and the cut took Caller: no way
+        // to tell. Any other non-holding target is dropped, as Normalize drops it on a full line.
+        var target = InventoryRef.Parse(m.Groups["tgtinv"].Value);
+        if (moveType == "Store" || target.Kind == InventoryKind.Invalid)
+            return new UnrecognisedMove(line.Timestamp, line.EventName);
+        if (!target.IsHolding) return null;
+
+        // The list closes with "] ]" (or "]]"): the last entry's bracket, then the list's own.
+        // Without it the cut fell inside the list, and only the entries before it are known.
+        // A half-written last entry has no closing bracket, so BatchClass never reads it.
+        var text = m.Groups["class"].Value;
+        var close = BatchListEnd().Match(text);
+        var classes = BatchClasses(close.Success ? text[..close.Index] : text);
+        if (classes.Count == 0) return new UnrecognisedMove(line.Timestamp, line.EventName);
+
+        return new MoveBatchRequested(
+            line.Timestamp, int.Parse(m.Groups["req"].Value), moveType,
+            InventoryRef.Parse(m.Groups["srcinv"].Value), target,
+            classes, Caller: null, ListCut: !close.Success);
+    }
+
+    /// <summary>
+    /// The game keeps 1023 characters of a line from its severity tag on. Measured with a
+    /// little slack, in case the limit is in bytes and a player name is not plain ASCII.
+    /// </summary>
+    private const int MinCutLength = 1000;
+
+    private static bool WasCutByGame(LogLine line)
+    {
+        var raw = line.Raw.TrimEnd();
+        var severity = raw.IndexOf('[');
+        return severity >= 0 && raw.Length - severity >= MinCutLength;
+    }
+
+    /// <summary>Where a bracketed ItemClass list ends: an entry's ']' and then the list's own.</summary>
+    [GeneratedRegex(@"(?<=\])\s*\]", RegexOptions.CultureInvariant)]
+    private static partial Regex BatchListEnd();
+
+    private static List<string> BatchClasses(string list) =>
+        BatchClass().Matches(list)
+            .Select(x => x.Groups["cls"].Value.Trim())
+            .Where(x => x.Length > 0 && x is not ("NULL" or "NONE"))
+            .ToList();
 
     private static InventoryEvent? ParseSpawn(LogLine line)
     {
@@ -431,6 +566,46 @@ public static partial class InventoryEventParser
         return new AttachmentSeen(
             line.Timestamp, m.Groups["geid"].Value, m.Groups["cls"].Value, m.Groups["port"].Value,
             m.Groups["status"].Value);
+    }
+
+    private static InventoryEvent? ParseCorpseItem(LogLine line)
+    {
+        var m = CorpseItem().Match(line.Rest);
+        if (!m.Success) return null;
+
+        // The entity is "<class>_<geid>"; its class must be the one the line names.
+        var cls = m.Groups["cls"].Value;
+        if (!EntityId.TrySplit(m.Groups["entity"].Value, out var entityClass, out var geid) || entityClass != cls) return null;
+
+        return new CorpseItemListed(line.Timestamp, geid, cls, m.Groups["port"].Value);
+    }
+
+    private static InventoryEvent? ParseShopBuy(LogLine line)
+    {
+        var m = ShopBuy().Match(line.Rest);
+        if (!m.Success) return null;
+
+        // A quantity too large for an int is dropped, not thrown: one odd line must not fail the pass.
+        if (!int.TryParse(m.Groups["qty"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var quantity)
+            || quantity <= 0) return null;
+
+        // An unreadable price is unknown, not free: the purchase is still recorded, without one.
+        decimal? price = decimal.TryParse(
+            m.Groups["price"].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var p) ? p : null;
+
+        return new ShopItemBought(
+            line.Timestamp, m.Groups["pid"].Value, m.Groups["shop"].Value, m.Groups["name"].Value,
+            m.Groups["item"].Value, quantity, price);
+    }
+
+    private static InventoryEvent? ParseShopAnswer(LogLine line)
+    {
+        var m = ShopAnswer().Match(line.Rest);
+        return m.Success
+            ? new ShopBuyAnswered(
+                line.Timestamp, m.Groups["shop"].Value, m.Groups["result"].Value,
+                m.Groups["name"].Value, m.Groups["state"].Value)
+            : null;
     }
 
     private static InventoryEvent? ParseRouteStart(LogLine line)
@@ -491,27 +666,6 @@ public static partial class InventoryEventParser
 
         var inventory = InventoryRef.Parse(m.Groups["inv"].Value);
         return inventory.Kind == InventoryKind.Location ? new InventoryClosed(line.Timestamp, inventory.SubId) : null;
-    }
-
-    private static InventoryEvent? ParseShopBuy(LogLine line)
-    {
-        var m = ShopBuy().Match(line.Rest);
-        if (!m.Success || !int.TryParse(m.Groups["qty"].Value, out var quantity)) return null;
-
-        return new ShopBuyRequested(
-            line.Timestamp, m.Groups["shop"].Value, m.Groups["item"].Value, quantity,
-            double.TryParse(m.Groups["price"].Value, System.Globalization.NumberStyles.Float,
-                System.Globalization.CultureInfo.InvariantCulture, out var price) ? price : null);
-    }
-
-    private static InventoryEvent? ParseShopFlow(LogLine line)
-    {
-        var m = ShopFlow().Match(line.Rest);
-        return m.Success
-            ? new ShopFlowResolved(
-                line.Timestamp, m.Groups["shop"].Value, m.Groups["state"].Value, m.Groups["result"].Value,
-                m.Groups["type"].Value)
-            : null;
     }
 
     private static InventoryEvent? ParseComplete(LogLine line, Regex pattern)
@@ -585,6 +739,17 @@ public static partial class InventoryEventParser
             ? new ChannelDisconnected(line.Timestamp, int.Parse(m.Groups["cause"].Value), m.Groups["reason"].Value)
             : null;
     }
+
+    /// <summary>
+    /// The character customizer's service name, as a gRPC channel line writes it:
+    /// <c>&lt;ReuseChannel&gt; Reusing channel for 'sc.external.services.character_customizer.v1.CharacterCustomizerService' to endpoint ...</c>
+    /// </summary>
+    private const string CharacterCustomizerService = "'sc.external.services.character_customizer.v1.CharacterCustomizerService'";
+
+    private static InventoryEvent? ParseChannel(LogLine line) =>
+        line.Rest.Contains(CharacterCustomizerService, StringComparison.Ordinal)
+            ? new CharacterCreatorOpened(line.Timestamp)
+            : null;
 
     private static InventoryEvent? ParseLocationName(LogLine line)
     {
