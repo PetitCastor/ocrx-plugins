@@ -34,6 +34,7 @@ public sealed class ItemTracker : IOcrxPlugin, IAsyncDisposable
 
     private TrackerHost? _host;
     private DateTime _nextStartAttempt;
+    private int _republishSettings;
 
     public string Name => "ItemTrackerPlugin";
 
@@ -105,6 +106,10 @@ public sealed class ItemTracker : IOcrxPlugin, IAsyncDisposable
     {
         if (_startHost && _host is null && DateTime.UtcNow >= _nextStartAttempt)
             await StartAndPublishAsync(ctx.Services, ct);
+
+        // A character reset moved the wipe date from an ingest pass; show it in the settings panel.
+        if (_host is { } host && Interlocked.Exchange(ref _republishSettings, 0) == 1)
+            await ctx.Services.PublishSettingsAsync(BuildSpec(host.Options), ct);
 
         if (ScreenReader.ReadHeader(ctx.Tick) is not { } header) return;
 
@@ -282,6 +287,7 @@ public sealed class ItemTracker : IOcrxPlugin, IAsyncDisposable
             try
             {
                 _host = await TrackerHost.StartAsync(services.Engine.ReplayMode, ct);
+                _host.Options.InceptionDateFollowed += () => Interlocked.Exchange(ref _republishSettings, 1);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

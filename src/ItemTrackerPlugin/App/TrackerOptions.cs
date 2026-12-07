@@ -78,10 +78,13 @@ public sealed class TrackerOptions
     /// change and checks the date again once it holds the gate.
     /// </para>
     /// </summary>
+    /// <param name="configPath">The settings file; null uses <see cref="ConfigPath"/>, the one these
+    /// options were loaded from, so a throwaway replay host never writes the user's real settings.</param>
     /// <returns>True when the wipe date moved.</returns>
     public async Task<bool> FollowCharacterResetAsync(
         DateTimeOffset resetAt, string? configPath = null, CancellationToken cancellationToken = default)
     {
+        configPath ??= ConfigPath;
         var day = WipeDateFor(resetAt);
         await _applyLogSourceGate.WaitAsync(cancellationToken);
         try
@@ -93,13 +96,23 @@ public sealed class TrackerOptions
             config.InceptionDate = day;
             config.Save(configPath);
             SetLogSource(logDir, day);
-            return true;
         }
         finally
         {
             _applyLogSourceGate.Release();
         }
+
+        // Outside the gate: a subscriber may read the options back.
+        InceptionDateFollowed?.Invoke();
+        return true;
     }
+
+    /// <summary>Raised after <see cref="FollowCharacterResetAsync"/> moves the wipe date, so the
+    /// host's settings panel can show the new date. Raised on a pool thread.</summary>
+    public event Action? InceptionDateFollowed;
+
+    /// <summary>The settings file these options were loaded from; null for the default path.</summary>
+    public string? ConfigPath { get; private init; }
 
     /// <summary>
     /// The wipe date a reset at <paramref name="resetAt"/> calls for: the start of its UTC day,
@@ -119,6 +132,7 @@ public sealed class TrackerOptions
 
         return new TrackerOptions
         {
+            ConfigPath = configPath,
             LogDir = config.LogDir ?? LogFileLocator.DefaultLogDir,
             InceptionDate = config.InceptionDate,
             OpenAtStartup = config.OpenAtStartup ?? true,
