@@ -13,14 +13,14 @@ body:
       label: Plugin
       options:
         - SignaturePlugin
-        - Item Tracker (preview)
+        - Item Tracker
     validations:
       required: true
   - type: input
     id: plugin-version
     attributes:
       label: Plugin version
-      description: Shown next to the plugin's name in the OCRX window (tray icon, **Show OCRX**). For a preview, give the full version, such as `0.1.0-itemtracker-alpha.6`.
+      description: Shown next to the plugin's name in the OCRX window (tray icon, **Show OCRX**). Give it in full, such as `1.0.0-itemtracker`, and for a preview with its stage, such as `1.1.0-itemtracker-alpha.1`.
       placeholder: 2.10.1
     validations:
       required: true

@@ -12,7 +12,7 @@ body:
       label: Plugin
       options:
         - SignaturePlugin
-        - Item Tracker (preview)
+        - Item Tracker
     validations:
       required: true
   - type: textarea
