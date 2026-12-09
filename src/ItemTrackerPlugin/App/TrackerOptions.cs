@@ -9,6 +9,13 @@ public sealed class TrackerOptions
 {
     private readonly object _logSourceGate = new();
     private readonly SemaphoreSlim _applyLogSourceGate = new(1, 1);
+
+    /// <summary>
+    /// Every write of settings.json loads it, changes one value and saves it back. The engine's panel and
+    /// the window's Settings tab write from different threads, so two writes at once would each save the
+    /// file as it was before the other and undo it; this makes them take turns.
+    /// </summary>
+    private readonly Lock _configGate = new();
     private string _logDir = LogFileLocator.DefaultLogDir;
     private DateTimeOffset? _inceptionDate;
 
@@ -92,9 +99,12 @@ public sealed class TrackerOptions
             var (logDir, current) = CaptureLogSource();
             if (current >= day) return false;
 
-            var config = AppConfig.Load(configPath);
-            config.InceptionDate = day;
-            config.Save(configPath);
+            lock (_configGate)
+            {
+                var config = AppConfig.Load(configPath);
+                config.InceptionDate = day;
+                config.Save(configPath);
+            }
             SetLogSource(logDir, day);
         }
         finally
@@ -146,9 +156,12 @@ public sealed class TrackerOptions
     /// </summary>
     public void SaveOpenAtStartup(bool open, string? configPath = null)
     {
-        var config = AppConfig.Load(configPath);
-        config.OpenAtStartup = open;
-        config.Save(configPath);
+        lock (_configGate)
+        {
+            var config = AppConfig.Load(configPath);
+            config.OpenAtStartup = open;
+            config.Save(configPath);
+        }
         OpenAtStartup = open;
     }
 
@@ -158,9 +171,12 @@ public sealed class TrackerOptions
     /// </summary>
     internal void SaveTheme(WindowTheme theme, string? configPath = null)
     {
-        var config = AppConfig.Load(configPath);
-        config.Theme = WindowThemes.Format(theme);
-        config.Save(configPath);
+        lock (_configGate)
+        {
+            var config = AppConfig.Load(configPath);
+            config.Theme = WindowThemes.Format(theme);
+            config.Save(configPath);
+        }
         Theme = theme;
     }
 
@@ -193,7 +209,6 @@ public sealed class TrackerOptions
             if (string.IsNullOrWhiteSpace(logDir) || !Directory.Exists(logDir))
                 throw new DirectoryNotFoundException($"Log directory does not exist: {logDir}");
 
-            var config = AppConfig.Load(configPath);
             var newDate = inceptionDate is { } d
                 ? new DateTimeOffset(d.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero)
                 : (DateTimeOffset?)null;
@@ -204,12 +219,16 @@ public sealed class TrackerOptions
             var currentSource = CaptureLogSource();
             var logDirChanged = !string.Equals(currentSource.LogDir, logDir, StringComparison.OrdinalIgnoreCase);
 
-            config.LogDir = logDir;
-            config.InceptionDate = newDate;
-            config.Save(configPath);
+            lock (_configGate)
+            {
+                var config = AppConfig.Load(configPath);
+                config.LogDir = logDir;
+                config.InceptionDate = newDate;
+                config.Save(configPath);
+            }
             hooks?.AfterConfigurationSaved?.Invoke();
 
-            SetLogSource(config.LogDir ?? logDir, config.InceptionDate);
+            SetLogSource(logDir, newDate);
             hooks?.AfterSourceApplied?.Invoke();
 
             if (logDirChanged) watcher.RestartWatching();

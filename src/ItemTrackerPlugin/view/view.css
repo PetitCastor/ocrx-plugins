@@ -171,3 +171,38 @@ body {
 
 /* The foot of the window stays put, as the header does. */
 .status { flex: none; display: flex; flex-wrap: wrap; gap: 4px 16px; padding: 6px 0 8px; border-top: 1px solid var(--border); color: var(--text-dim); font-size: 12px; }
+
+/* The Settings tab: its button sits at the end of the tabs, and its panels scroll as the list does. */
+.tab-settings { margin-left: auto; }
+.settings { min-height: 0; overflow-y: auto; padding-bottom: 16px; display: grid; gap: 12px; align-content: start; }
+.panel { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 10px 14px; }
+.panel-title { margin: 0 0 2px; font-size: 15px; }
+.field-label { display: block; margin: 10px 0 4px; font-weight: 600; }
+.field-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0 0; }
+.field-row .field-label { display: inline; margin: 0; font-weight: normal; }
+.field-input {
+  flex: 1 1 320px;
+  min-width: 0;
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 5px 9px;
+}
+.field-date { flex: 0 0 auto; }
+.hint { color: var(--text-dim); font-size: 12px; margin: 4px 0; }
+.action {
+  font: inherit;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 12px;
+  cursor: pointer;
+}
+.action-primary { color: #fff; background: var(--accent); border-color: var(--accent); }
+.action:disabled { opacity: 0.55; cursor: default; }
+.result { margin: 8px 0 0; color: var(--verified); }
+.result-error { color: var(--conflict); }
+.settings-theme { margin-top: 2px; }

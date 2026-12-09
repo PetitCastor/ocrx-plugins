@@ -1,0 +1,330 @@
+using System.Text.Json.Nodes;
+using ItemTrackerPlugin.App;
+using ItemTrackerPlugin.Naming;
+using ItemTrackerPlugin.Window;
+
+namespace ItemTrackerPlugin.Tests;
+
+/// <summary>The window's Settings tab on the plugin's side, against a stub tracker.</summary>
+public sealed class WindowSettingsTests : IDisposable
+{
+    private const string DefaultLogDir = @"C:\SC\LIVE";
+
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), $"itrk-winsettings-{Guid.NewGuid():N}");
+    private readonly List<string> _posted = [];
+    private readonly List<string> _logged = [];
+    private readonly List<(string LogDir, DateOnly? Date)> _applied = [];
+    private readonly List<WindowTheme> _themes = [];
+    private int _settingsChanged;
+    private int _logSourceChanged;
+
+    private Func<string, DateOnly?, CancellationToken, Task> _apply;
+    private Func<CancellationToken, Task<IReadOnlyList<WikiRefreshCallerPipeline.Failure>>> _refresh =
+        _ => Task.FromResult<IReadOnlyList<WikiRefreshCallerPipeline.Failure>>([]);
+    private Func<CancellationToken, Task> _rescan = _ => Task.CompletedTask;
+
+    public WindowSettingsTests()
+    {
+        Directory.CreateDirectory(_dir);
+        _apply = (dir, date, _) =>
+        {
+            _applied.Add((dir, date));
+            return Task.CompletedTask;
+        };
+    }
+
+    private string SettingsPath => Path.Combine(_dir, "settings.json");
+
+    private TrackerOptions Options { get; } = new() { LogDir = @"E:\SC\LIVE" };
+
+    private WindowSettings Create() => new(
+        Options,
+        SettingsPath,
+        new WindowSettingsBackend
+        {
+            ApplyLogSource = (dir, date, ct) => _apply(dir, date, ct),
+            Rescan = ct => _rescan(ct),
+            RefreshWiki = ct => _refresh(ct),
+            WikiTimes = () => (null, null),
+            ApplyTheme = _themes.Add,
+            SettingsChanged = () => Interlocked.Increment(ref _settingsChanged),
+            LogSourceChanged = () => Interlocked.Increment(ref _logSourceChanged),
+        },
+        message => { lock (_posted) _posted.Add(message); },
+        message => { lock (_logged) _logged.Add(message); },
+        () => DefaultLogDir);
+
+    private JsonNode Last
+    {
+        get { lock (_posted) return JsonNode.Parse(_posted[^1])!["data"]!; }
+    }
+
+    [Fact]
+    public async Task Saving_passes_the_folder_and_the_date_then_says_it_rebuilt()
+    {
+        await using var settings = Create();
+
+        await settings.Accept(new ViewCommand(ViewCommandKind.SaveLogSource, LogDir: @"  D:\SC\LIVE ", InceptionDate: "2026-11-20"));
+
+        Assert.Equal([(@"D:\SC\LIVE", (DateOnly?)new DateOnly(2026, 11, 20))], _applied);
+        Assert.Equal(1, _settingsChanged);
+        Assert.Equal(1, _logSourceChanged);
+        Assert.False(Last["rebuilding"]!.GetValue<bool>());
+        Assert.False(Last["logsNote"]!["error"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public async Task A_blank_folder_finds_it_and_a_blank_date_reads_everything()
+    {
+        await using var settings = Create();
+
+        await settings.Accept(new ViewCommand(ViewCommandKind.SaveLogSource, LogDir: " ", InceptionDate: ""));
+
+        Assert.Equal([(DefaultLogDir, (DateOnly?)null)], _applied);
+    }
+
+    [Fact]
+    public async Task A_date_that_is_not_one_saves_nothing_and_says_why()
+    {
+        await using var settings = Create();
+
+        await settings.Accept(new ViewCommand(ViewCommandKind.SaveLogSource, LogDir: "", InceptionDate: "11/20/2026"));
+
+        Assert.Empty(_applied);
+        Assert.True(Last["logsNote"]!["error"]!.GetValue<bool>());
+        Assert.Contains("is not a date", Last["logsNote"]!["text"]!.GetValue<string>(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_folder_that_does_not_exist_is_reported_in_the_tab()
+    {
+        _apply = (dir, _, _) => throw new DirectoryNotFoundException($"Log directory does not exist: {dir}");
+        await using var settings = Create();
+
+        await settings.Accept(new ViewCommand(ViewCommandKind.SaveLogSource, LogDir: @"Z:\nowhere", InceptionDate: ""));
+
+        Assert.False(Last["rebuilding"]!.GetValue<bool>());
+        Assert.True(Last["logsNote"]!["error"]!.GetValue<bool>());
+        Assert.Contains(@"Z:\nowhere", Last["logsNote"]!["text"]!.GetValue<string>(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task The_tab_sees_the_rebuild_running_and_a_second_save_meanwhile_is_dropped()
+    {
+        var release = new TaskCompletionSource();
+        var started = new TaskCompletionSource();
+        _apply = async (dir, date, _) =>
+        {
+            _applied.Add((dir, date));
+            started.TrySetResult();
+            await release.Task;
+        };
+        await using var settings = Create();
+
+        var first = settings.Accept(new ViewCommand(ViewCommandKind.SaveLogSource, LogDir: "a", InceptionDate: ""));
+        await started.Task;
+        Assert.True(Last["rebuilding"]!.GetValue<bool>());
+
+        await settings.Accept(new ViewCommand(ViewCommandKind.SaveLogSource, LogDir: "b", InceptionDate: ""));
+        release.SetResult();
+        await first;
+
+        Assert.Equal(["a"], _applied.Select(a => a.LogDir));
+        Assert.False(Last["rebuilding"]!.GetValue<bool>());
+    }
+
+    /// <summary>
+    /// Whatever goes wrong in a save, the tab must not be left "rebuilding" with Save switched off until
+    /// the plugin restarts, and the page must hear that its save ended.
+    /// </summary>
+    [Fact]
+    public async Task A_save_that_fails_in_an_unexpected_way_still_ends()
+    {
+        _apply = (_, _, _) => throw new InvalidOperationException("the store is locked");
+        await using var settings = Create();
+
+        await settings.Accept(new ViewCommand(ViewCommandKind.SaveLogSource, LogDir: "a", InceptionDate: "", Request: 41));
+
+        Assert.False(Last["rebuilding"]!.GetValue<bool>());
+        Assert.True(Last["logsNote"]!["error"]!.GetValue<bool>());
+        Assert.Equal(41, Last["savedRequest"]!.GetValue<int>());
+
+        _apply = (dir, date, _) =>
+        {
+            _applied.Add((dir, date));
+            return Task.CompletedTask;
+        };
+        await settings.Accept(new ViewCommand(ViewCommandKind.SaveLogSource, LogDir: "b", InceptionDate: "", Request: 42));
+        Assert.Equal(["b"], _applied.Select(a => a.LogDir));
+    }
+
+    [Theory]
+    [InlineData("2026-11-20", false)]
+    [InlineData("not a date", true)]
+    public async Task Every_save_hands_back_its_number_when_it_ends(string date, bool error)
+    {
+        await using var settings = Create();
+
+        await settings.Accept(new ViewCommand(ViewCommandKind.SaveLogSource, LogDir: "a", InceptionDate: date, Request: 7));
+
+        Assert.Equal(7, Last["savedRequest"]!.GetValue<int>());
+        Assert.Equal(error, Last["logsNote"]!["error"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public async Task A_save_dropped_behind_a_running_rebuild_says_so_with_its_number()
+    {
+        var release = new TaskCompletionSource();
+        var started = new TaskCompletionSource();
+        _apply = async (_, _, _) =>
+        {
+            started.TrySetResult();
+            await release.Task;
+        };
+        await using var settings = Create();
+
+        var first = settings.Accept(new ViewCommand(ViewCommandKind.SaveLogSource, LogDir: "a", InceptionDate: "", Request: 1));
+        await started.Task;
+        await settings.Accept(new ViewCommand(ViewCommandKind.SaveLogSource, LogDir: "b", InceptionDate: "", Request: 2));
+
+        Assert.Equal(2, Last["savedRequest"]!.GetValue<int>());
+        Assert.True(Last["logsNote"]!["error"]!.GetValue<bool>());
+        Assert.True(Last["rebuilding"]!.GetValue<bool>());
+
+        release.SetResult();
+        await first;
+        Assert.Equal(1, Last["savedRequest"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public async Task A_refresh_that_fails_in_an_unexpected_way_gives_the_button_back()
+    {
+        _refresh = _ => throw new OperationCanceledException("the wiki client gave up");
+        await using var settings = Create();
+
+        await settings.Accept(new ViewCommand(ViewCommandKind.RefreshWiki));
+
+        Assert.False(Last["refreshing"]!.GetValue<bool>());
+        Assert.True(Last["namesNote"]!["error"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public async Task A_wiki_refresh_that_fails_says_which_part_and_keeps_the_tracker_going()
+    {
+        _refresh = _ => Task.FromResult<IReadOnlyList<WikiRefreshCallerPipeline.Failure>>(
+            [new WikiRefreshCallerPipeline.Failure("item names", new HttpRequestException("offline"))]);
+        await using var settings = Create();
+
+        await settings.Accept(new ViewCommand(ViewCommandKind.RefreshWiki));
+
+        Assert.False(Last["refreshing"]!.GetValue<bool>());
+        Assert.True(Last["namesNote"]!["error"]!.GetValue<bool>());
+        Assert.Contains("item names: offline", Last["namesNote"]!["text"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Contains(_logged, l => l.Contains("offline", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_wiki_refresh_that_succeeds_says_so()
+    {
+        await using var settings = Create();
+
+        await settings.Accept(new ViewCommand(ViewCommandKind.RefreshWiki));
+
+        Assert.False(Last["namesNote"]!["error"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public async Task A_rescan_reads_the_logs_and_says_so()
+    {
+        var rescans = 0;
+        _rescan = _ =>
+        {
+            rescans++;
+            return Task.CompletedTask;
+        };
+        await using var settings = Create();
+
+        await settings.Accept(new ViewCommand(ViewCommandKind.RescanLogs));
+
+        Assert.Equal(1, rescans);
+        Assert.Equal("The logs were read again.", Last["logsNote"]!["text"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task The_theme_is_saved_applied_and_told_to_the_panel()
+    {
+        await using var settings = Create();
+
+        await settings.Accept(new ViewCommand(ViewCommandKind.SetTheme, Theme: "light"));
+
+        Assert.Equal([WindowTheme.Light], _themes);
+        Assert.Equal(WindowTheme.Light, TrackerOptions.Load(SettingsPath).Theme);
+        Assert.Equal(1, _settingsChanged);
+        Assert.Equal("light", Last["theme"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task An_unknown_theme_changes_nothing()
+    {
+        await using var settings = Create();
+
+        await settings.Accept(new ViewCommand(ViewCommandKind.SetTheme, Theme: "purple"));
+
+        Assert.Empty(_themes);
+        Assert.Equal(0, _settingsChanged);
+        Assert.Equal("system", Last["theme"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Open_at_startup_is_saved_and_told_to_the_panel()
+    {
+        await using var settings = Create();
+
+        await settings.Accept(new ViewCommand(ViewCommandKind.SetOpenAtStartup, Open: false));
+
+        Assert.False(TrackerOptions.Load(SettingsPath).OpenAtStartup);
+        Assert.False(Last["openAtStartup"]!.GetValue<bool>());
+        Assert.Equal(1, _settingsChanged);
+    }
+
+    [Fact]
+    public async Task Stopping_cancels_what_runs_and_waits_for_it()
+    {
+        var cancelled = new TaskCompletionSource();
+        var started = new TaskCompletionSource();
+        _refresh = async ct =>
+        {
+            started.TrySetResult();
+            try
+            {
+                await Task.Delay(Timeout.Infinite, ct);
+            }
+            finally
+            {
+                cancelled.TrySetResult();
+            }
+            return [];
+        };
+        var settings = Create();
+
+        var running = settings.Accept(new ViewCommand(ViewCommandKind.RefreshWiki));
+        await started.Task;
+        await settings.DisposeAsync();
+
+        Assert.True(cancelled.Task.IsCompleted);
+        Assert.True(running.IsCompletedSuccessfully);
+        Assert.Equal(TaskStatus.RanToCompletion, settings.Accept(new ViewCommand(ViewCommandKind.RescanLogs)).Status);
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            Directory.Delete(_dir, recursive: true);
+        }
+        catch (IOException)
+        {
+            // A leftover under the temp folder is harmless.
+        }
+    }
+}

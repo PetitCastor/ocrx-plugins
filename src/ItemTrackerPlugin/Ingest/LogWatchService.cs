@@ -350,7 +350,7 @@ public sealed class LogWatchService(
         catch (Exception ex)
         {
             // Names are a nicety — the tracker still works with raw class names, and the
-            // tray menu offers a manual retry.
+            // window's Settings tab offers a manual retry.
             if (names.LastRefresh() != previousRefresh) state.Rebuild();
             log.LogWarning(ex, "Could not download item names");
         }

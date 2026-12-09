@@ -18,7 +18,9 @@ namespace ItemTrackerPlugin;
 /// observations (<see cref="ScreenReader"/>), which it stores for the reconciliation the ledger
 /// snapshot runs (<see cref="Reconciler"/>). What the user sees comes from two places: the in-game
 /// status line while an inventory screen is open (<see cref="InventoryStatus"/>, drawn by the SDK
-/// overlay), and the plugin's own read-only window with its tray icon (<see cref="TrackerWindow"/>).
+/// overlay), and the plugin's own window with its tray icon (<see cref="TrackerWindow"/>). The window's
+/// Settings tab (<see cref="WindowSettings"/>) edits the same settings as the engine's panel and holds
+/// the actions the panel has no control for: refreshing the wiki names and rescanning the logs.
 /// </summary>
 public sealed class ItemTracker : IOcrxPlugin, IAsyncDisposable
 {
@@ -42,6 +44,7 @@ public sealed class ItemTracker : IOcrxPlugin, IAsyncDisposable
     private readonly bool _fixedSet;
     private IReadOnlyList<RoiSubscription> _rois;
     private ItemClassResolver? _classes;
+    private int _classesGeneration;
     private readonly bool _startHost;
     private int _leaveTicks;
     private string? _lastShown;
@@ -50,6 +53,7 @@ public sealed class ItemTracker : IOcrxPlugin, IAsyncDisposable
     private readonly Func<string, TrackerWindow>? _startWindow;
     private TrackerWindow? _window;
     private ViewFeed? _feed;
+    private WindowSettings? _settings;
     private bool _windowDecided;
     private (DateTimeOffset Built, string? Id, StationStatus? Value)? _stationCache;
     private string? _openedId;
@@ -263,9 +267,28 @@ public sealed class ItemTracker : IOcrxPlugin, IAsyncDisposable
         });
     }
 
-    /// <summary>The game's item names, loaded once the log folder is known.</summary>
-    private ItemClassResolver? CurrentClasses() =>
-        _classes ??= _host is null ? null : new ItemClassResolver(GameLocalization.Load(_host.Options.LogDir));
+    /// <summary>
+    /// The game's item names, loaded once the log folder is known. Built on the tick thread but forgotten
+    /// from the window's Settings tab too (<see cref="ForgetClasses"/>): one built from a folder that
+    /// changed meanwhile is used for this read and not kept.
+    /// </summary>
+    private ItemClassResolver? CurrentClasses()
+    {
+        var kept = Volatile.Read(ref _classes);
+        if (kept is not null || _host is null) return kept;
+
+        var generation = Volatile.Read(ref _classesGeneration);
+        var built = new ItemClassResolver(GameLocalization.Load(_host.Options.LogDir));
+        if (Volatile.Read(ref _classesGeneration) == generation) Interlocked.CompareExchange(ref _classes, built, null);
+        return built;
+    }
+
+    /// <summary>The log folder may have moved: the next read loads the item names again.</summary>
+    private void ForgetClasses()
+    {
+        Interlocked.Increment(ref _classesGeneration);
+        Volatile.Write(ref _classes, null);
+    }
 
     /// <summary>
     /// Starts ingestion on the first connect, then publishes the settings. The first connect follows
@@ -287,7 +310,11 @@ public sealed class ItemTracker : IOcrxPlugin, IAsyncDisposable
             try
             {
                 _host = await TrackerHost.StartAsync(services.Engine.ReplayMode, ct);
-                _host.Options.InceptionDateFollowed += () => Interlocked.Exchange(ref _republishSettings, 1);
+                _host.Options.InceptionDateFollowed += () =>
+                {
+                    Interlocked.Exchange(ref _republishSettings, 1);
+                    _settings?.Publish();
+                };
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -317,8 +344,34 @@ public sealed class ItemTracker : IOcrxPlugin, IAsyncDisposable
         _window = window;
         window.SetTheme(host.Options.Theme);
         _feed = new ViewFeed(host.State, window.Post, services.Log);
+
+        var settings = new WindowSettings(host.Options, host.SettingsPath, Backend(host, window), window.PostSettings, services.Log);
+        _settings = settings;
+        window.CommandReceived += command => settings.Accept(command);
+        settings.Publish();
+
         if (start == WindowStart.Open) window.Show();
     }
+
+    /// <summary>The window's Settings tab, wired to the running tracker.</summary>
+    private WindowSettingsBackend Backend(TrackerHost host, TrackerWindow window) => new()
+    {
+        ApplyLogSource = (logDir, date, ct) =>
+            host.Options.ApplyLogSourceAsync(logDir, date, host.Watcher, host.SettingsPath, ct),
+        Rescan = ct => host.Watcher.RebuildNowAsync(ct),
+        RefreshWiki = ct => WikiRefreshCallerPipeline.RunAsync(
+            () => host.State.Names.RefreshAsync(ct: ct),
+            () => host.Places.RefreshAsync(ct: ct),
+            host.Watcher.RequestPlaceResolution,
+            host.State.Rebuild,
+            ct),
+        WikiTimes = () => (host.State.Names.LastRefresh(), host.Places.LastRefresh()),
+        ApplyTheme = window.SetTheme,
+        // The panel is republished from the next tick: the SDK's services belong to the host loop.
+        SettingsChanged = () => Interlocked.Exchange(ref _republishSettings, 1),
+        // The game's item names are read from the log folder's install; the next read reloads them.
+        LogSourceChanged = ForgetClasses,
+    };
 
     /// <summary>The page ships beside the exe; WebView2 keeps its profile in the tracker's data root.</summary>
     private static TrackerWindow StartWindow(string dataRoot) => TrackerWindow.Start(
@@ -337,7 +390,20 @@ public sealed class ItemTracker : IOcrxPlugin, IAsyncDisposable
     {
         if (_host is null) return;
 
-        var options = _host.Options;
+        try
+        {
+            await ApplyPanelEditsAsync(_host, apply, services, ct);
+        }
+        finally
+        {
+            // The window's Settings tab shows the same values: whatever the panel changed, it changed there.
+            _settings?.Publish();
+        }
+    }
+
+    private async Task ApplyPanelEditsAsync(TrackerHost host, ApplySettings apply, IPluginServices services, CancellationToken ct)
+    {
+        var options = host.Options;
         var openEdit = apply.Values.FirstOrDefault(v => v.Id == OpenAtStartupSettingId);
         if (openEdit is not null)
         {
@@ -345,7 +411,7 @@ public sealed class ItemTracker : IOcrxPlugin, IAsyncDisposable
             {
                 try
                 {
-                    options.SaveOpenAtStartup(open, _host.SettingsPath);
+                    options.SaveOpenAtStartup(open, host.SettingsPath);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
@@ -364,7 +430,7 @@ public sealed class ItemTracker : IOcrxPlugin, IAsyncDisposable
             {
                 try
                 {
-                    options.SaveTheme(theme, _host.SettingsPath);
+                    options.SaveTheme(theme, host.SettingsPath);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
@@ -387,7 +453,7 @@ public sealed class ItemTracker : IOcrxPlugin, IAsyncDisposable
             return;
         }
 
-        _classes = null;
+        ForgetClasses();
         var logDir = logDirEdit is null ? options.LogDir
             : string.IsNullOrWhiteSpace(logDirEdit.Value) ? LogFileLocator.DefaultLogDir
             : logDirEdit.Value.Trim();
@@ -405,7 +471,7 @@ public sealed class ItemTracker : IOcrxPlugin, IAsyncDisposable
 
         try
         {
-            await options.ApplyLogSourceAsync(logDir, wipeDate, _host.Watcher, _host.SettingsPath, ct);
+            await options.ApplyLogSourceAsync(logDir, wipeDate, host.Watcher, host.SettingsPath, ct);
         }
         catch (DirectoryNotFoundException ex)
         {
@@ -441,10 +507,10 @@ public sealed class ItemTracker : IOcrxPlugin, IAsyncDisposable
                 Group: "Logs"),
             new SettingsField(
                 Id: WipeDateSettingId,
-                Label: "Wipe date",
+                Label: "Inception date",
                 Type: SettingsFieldType.String,
                 Value: options.InceptionDate?.ToString(WipeDateFormat, CultureInfo.InvariantCulture) ?? "",
-                Help: "yyyy-MM-dd. Everything logged before it is ignored. Blank reads the whole history. Changing it rebuilds the ledger from the logs.",
+                Help: "yyyy-MM-dd, such as the day of the last wipe. Everything logged before it is ignored. Blank reads the whole history. Changing it rebuilds the ledger from the logs. The Item Tracker window's Settings tab has a date picker for it.",
                 Group: "Logs"),
             new SettingsField(
                 Id: OpenAtStartupSettingId,
@@ -465,6 +531,8 @@ public sealed class ItemTracker : IOcrxPlugin, IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        // First: a rebuild it started writes to the store the host is about to close.
+        if (_settings is not null) await _settings.DisposeAsync();
         _feed?.Dispose();
         _window?.Dispose();
         if (_host is not null) await _host.DisposeAsync();

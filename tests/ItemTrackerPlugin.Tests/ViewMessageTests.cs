@@ -25,7 +25,7 @@ public sealed class ViewMessageTests
         var main = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "view", "main.js"));
 
         Assert.Contains($"\"{ViewMessage.Type}\"", main, StringComparison.Ordinal);
-        Assert.Contains("chrome?.webview?.addEventListener(\"message\"", main, StringComparison.Ordinal);
+        Assert.Contains("webview?.addEventListener(\"message\"", main, StringComparison.Ordinal);
     }
 
 }

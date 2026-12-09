@@ -1,8 +1,8 @@
 # What the user sees (TASK-IT-06)
 
-Two places, and the rule that decides them: actions happen in game, out of game is read-only. There is
-no browser, no web server in the plugin and no way to edit a placement by hand; a typed number is not
-an observation.
+Two places, and the rule that decides them: actions happen in game, out of game the ledger is read-only.
+There is no browser, no web server in the plugin and no way to edit a placement by hand; a typed number
+is not an observation. The window's Settings tab changes the tracker's settings, never the ledger.
 
 ## In game: the overlay status
 
@@ -50,9 +50,10 @@ page carries its own `default-src 'self'` policy. After every snapshot rebuild `
 the document in-process (`PostWebMessageAsJson`), wrapped as `{ "type": "ocrx:view-data", "data": ... }`;
 the latest one waits for a window not shown yet. There is no data file and no size limit.
 
-The page is plain ES modules (`model.js` pure rules, `render.js` DOM, `main.js` entry). Everything the
-document says reaches the page through `textContent`, never as markup. Tabs: Locations, Ships, Dropped (search leads),
-Lost at death. Each can be searched
+The page is plain ES modules (`model.js` pure rules, `dom.js` the one node maker, `render.js` DOM,
+`settings.js` the Settings tab, `main.js` entry). Everything the document says reaches the page through
+`textContent`, never as markup. Tabs: Locations, Ships, Dropped (search leads), Lost at death, and
+Settings (below). Each item tab can be searched
 by text. The list shows names and quantities only; an item's state lives in its detail, with why, the
 last time it was seen on screen, and its recent movements. The header (title, tabs, search, pickers,
 quick filters) and the status line at the foot stay put and only the list and the detail scroll.
@@ -100,6 +101,36 @@ once the search is cleared. The page opens on the place picked last (kept in the
 which may be missing: the page then works the same), else where the player is (`here`), else the place
 something last happened at. A station the game's text has not named yet says so, with its id.
 
+### The Settings tab
+
+Everything the engine's Settings panel offers for the plugin, plus what it has no control for, so the
+window is enough on its own. Both edit the same `settings.json` through the same `TrackerOptions` calls;
+an edit on either side shows on the other (the panel from the plugin's next tick, since the SDK's
+services belong to the host loop).
+
+- **Logs**: the game log folder (text, with "Browse…", a folder picker the window opens itself; blank
+  finds it) and the **inception date** (a date picker, with "Clear" to read the whole history; a
+  character reset moves it to the day of the reset). Both wait for **Save and rebuild**, which wipes the
+  ledger and reads the logs again; an edit stays as typed while the plugin's updates arrive, and stays
+  after a refused save (a folder that does not exist) with the reason. **Rescan logs now** runs one
+  ingest pass without wiping anything.
+- **Names**: when the item names and the place list were last downloaded from the wiki, and **Refresh
+  from wiki**: items, then places, then a rebuild (`WikiRefreshCallerPipeline`). A failure says which
+  part and leaves raw class names in place.
+- **Window**: open at startup and theme, applied at once like the panel's.
+
+The page asks with `chrome.webview.postMessage({ "type": "ocrx:command", "command": ... })`
+(`Window/ViewCommand`: `saveLogSource`, `setOpenAtStartup`, `setTheme`, `refreshWiki`, `rescanLogs`,
+`browseLogDir`); the window takes messages from its own origin only and drops anything malformed whole.
+`Window/WindowSettings` runs each request off the window's thread, drops a long action asked for again
+while it runs, and answers with `{ "type": "ocrx:view-settings", "data": ... }` (`Window/SettingsMessage`)
+after every change and on start; the folder picker answers `{ "type": "ocrx:folder-picked", "path" }`.
+A save carries a `request` number (random start per page load) that `savedRequest` hands back however
+the save ended, so the page lets go of exactly what it sent and keeps anything typed since. A ledger
+update does not redraw the Settings tab, so an open date picker or dropdown stays open. Writes of
+`settings.json` from the panel and the tab take turns (`TrackerOptions`), so neither undoes the other.
+The window keeps the latest view document and the latest settings apart, so one never redraws the other.
+
 ### The document (`schema` 2)
 
 `ViewData/ViewDocument` is the one place that builds it. `systems[].stations[].items[]`, `ships[].items[]`,
@@ -121,6 +152,7 @@ to (`IngestHealth.CurrentLocationId`), or null; it can name somewhere that is no
 space, and the page then ignores it.
 
 Tests: `tests/ItemTrackerPlugin.Tests/ViewDocumentTests.cs` (the document, the shipped page),
-`ViewMessageTests`, `WindowStartupTests`, `CloseNoticeTests` (the window's rules, without UI) and
+`ViewMessageTests`, `WindowStartupTests`, `CloseNoticeTests`, `ViewCommandTests`, `SettingsMessageTests`,
+`WindowSettingsTests` (the window's rules, without UI) and
 `tests/ItemTrackerView/` (the page, on `node --test` with a fake DOM and a fixture document whose
 keys a C# test pins to the real ones).

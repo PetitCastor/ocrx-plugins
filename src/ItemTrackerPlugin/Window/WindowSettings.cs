@@ -1,0 +1,298 @@
+using ItemTrackerPlugin.App;
+using ItemTrackerPlugin.Ingest;
+
+namespace ItemTrackerPlugin.Window;
+
+/// <summary>
+/// The window's Settings tab, on the plugin's side: carries out what the tab asks (<see cref="ViewCommand"/>)
+/// and sends it what is in effect (<see cref="SettingsMessage"/>). It edits the same settings.json as the
+/// engine's Settings panel, through the same <see cref="TrackerOptions"/> calls, so an edit from either
+/// side is the same edit; <see cref="WindowSettingsBackend.SettingsChanged"/> tells the panel.
+/// <para>
+/// Each request runs off the window's thread and never throws: an action that fails says so in the tab
+/// and in the plugin's log, and the values shown fall back to those in effect. A long action asked for
+/// again while it runs is ignored rather than queued.
+/// </para>
+/// </summary>
+internal sealed class WindowSettings : IAsyncDisposable
+{
+    private readonly TrackerOptions _options;
+    private readonly string _settingsPath;
+    private readonly WindowSettingsBackend _backend;
+    private readonly Action<string> _post;
+    private readonly Action<string> _log;
+    private readonly Func<string> _defaultLogDir;
+    private readonly CancellationTokenSource _stop = new();
+    private readonly Lock _gate = new();
+    private readonly Lock _publishGate = new();
+    private readonly HashSet<Task> _running = [];
+    private SettingsActivity _activity = SettingsActivity.Idle;
+
+    public WindowSettings(
+        TrackerOptions options, string settingsPath, WindowSettingsBackend backend, Action<string> post,
+        Action<string> log, Func<string>? defaultLogDir = null)
+    {
+        _options = options;
+        _settingsPath = settingsPath;
+        _backend = backend;
+        _post = post;
+        _log = log;
+        _defaultLogDir = defaultLogDir ?? (() => LogFileLocator.DefaultLogDir);
+    }
+
+    internal SettingsActivity Activity
+    {
+        get { lock (_gate) return _activity; }
+    }
+
+    /// <summary>
+    /// Sends the tab what is in effect now. Under a lock, so two publishes from different threads reach
+    /// the page in the order their states were read. Never throws.
+    /// </summary>
+    public void Publish()
+    {
+        lock (_publishGate)
+        {
+            try
+            {
+                var (items, places) = _backend.WikiTimes();
+                _post(SettingsMessage.From(_options, _defaultLogDir(), items, places, Activity));
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _log($"ItemTrackerPlugin: could not update the window's settings: {ex.Message}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Starts <paramref name="command"/> on the pool and returns its task, which never faults; dispose
+    /// waits for every one still running.
+    /// </summary>
+    public Task Accept(ViewCommand command)
+    {
+        lock (_gate)
+        {
+            if (_stop.IsCancellationRequested) return Task.CompletedTask;
+
+            var token = _stop.Token;
+            var task = Task.Run(() => HandleAsync(command, token));
+            _running.Add(task);
+            _ = task.ContinueWith(done =>
+            {
+                lock (_gate) _running.Remove(done);
+            }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            return task;
+        }
+    }
+
+    private async Task HandleAsync(ViewCommand command, CancellationToken ct)
+    {
+        try
+        {
+            switch (command.Kind)
+            {
+                case ViewCommandKind.SaveLogSource:
+                    await SaveLogSourceAsync(command.LogDir ?? "", command.InceptionDate ?? "", command.Request, ct);
+                    break;
+                case ViewCommandKind.SetOpenAtStartup:
+                    SetOpenAtStartup(command.Open);
+                    break;
+                case ViewCommandKind.SetTheme:
+                    SetTheme(command.Theme);
+                    break;
+                case ViewCommandKind.RefreshWiki:
+                    await RefreshWikiAsync(ct);
+                    break;
+                case ViewCommandKind.RescanLogs:
+                    await RescanAsync(ct);
+                    break;
+                case ViewCommandKind.BrowseLogDir:
+                    // The window answers this one itself: the picker needs its thread and its form.
+                    break;
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // The plugin is stopping; nothing is left to tell.
+        }
+        catch (Exception ex)
+        {
+            _log($"ItemTrackerPlugin: a settings action from the window failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Every way out of a save, including one refused at once, ends with <c>SavedRequest</c> set to the
+    /// page's request, so the page knows when to let go of what it sent (see view/main.js).
+    /// </summary>
+    private async Task SaveLogSourceAsync(string logDirText, string dateText, int? request, CancellationToken ct)
+    {
+        if (!ItemTracker.TryParseWipeDate(dateText, out var date))
+        {
+            Update(a => a with { LogsNote = ($"\"{dateText}\" is not a date. Pick one, or clear it to read the whole history.", true), SavedRequest = request });
+            Publish();
+            return;
+        }
+
+        if (!TryStart(a => a.Rebuilding, a => a with { Rebuilding = true, LogsNote = null }))
+        {
+            Update(a => a with { LogsNote = ("A rebuild is already running; save again once it ends.", true), SavedRequest = request });
+            Publish();
+            return;
+        }
+        Publish();
+
+        var logDir = string.IsNullOrWhiteSpace(logDirText) ? _defaultLogDir() : logDirText.Trim();
+        (string Text, bool Error) note = ("The save was stopped.", true);
+        try
+        {
+            await _backend.ApplyLogSource(logDir, date, ct);
+            note = ("Saved. The ledger was rebuilt from the logs.", false);
+        }
+        catch (DirectoryNotFoundException ex)
+        {
+            note = ($"Nothing was saved: {ex.Message}", true);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            _log($"ItemTrackerPlugin: could not save the log source: {ex.Message}");
+            note = ($"Could not save: {ex.Message}", true);
+        }
+        finally
+        {
+            // Whether or not it got as far as the rebuild, what the plugin reads from may have moved.
+            _backend.LogSourceChanged();
+            _backend.SettingsChanged();
+            Update(a => a with { Rebuilding = false, LogsNote = note, SavedRequest = request });
+            Publish();
+        }
+    }
+
+    private void SetOpenAtStartup(bool open)
+    {
+        try
+        {
+            _options.SaveOpenAtStartup(open, _settingsPath);
+            _backend.SettingsChanged();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _log($"ItemTrackerPlugin: could not save open at startup: {ex.Message}");
+        }
+
+        Publish();
+    }
+
+    private void SetTheme(string? value)
+    {
+        if (!WindowThemes.TryParse(value, out var theme))
+        {
+            _log($"ItemTrackerPlugin: ignoring window theme '{value}'; expected system, light or dark.");
+            Publish();
+            return;
+        }
+
+        try
+        {
+            _options.SaveTheme(theme, _settingsPath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Not saved, but the window still takes it for this run.
+            _options.Theme = theme;
+            _log($"ItemTrackerPlugin: could not save the window theme: {ex.Message}");
+        }
+
+        _backend.ApplyTheme(theme);
+        _backend.SettingsChanged();
+        Publish();
+    }
+
+    private async Task RefreshWikiAsync(CancellationToken ct)
+    {
+        if (!TryStart(a => a.Refreshing, a => a with { Refreshing = true, NamesNote = null })) return;
+        Publish();
+
+        (string Text, bool Error) note = ("The download was stopped.", true);
+        try
+        {
+            var failures = await _backend.RefreshWiki(ct);
+            if (failures.Count == 0)
+            {
+                note = ("Names downloaded from the wiki.", false);
+            }
+            else
+            {
+                var details = string.Join("; ", failures.Select(f => $"{f.Source}: {f.Exception.Message}"));
+                _log($"ItemTrackerPlugin: could not refresh names from the wiki: {details}");
+                note = ($"Could not download {details}. The tracker keeps working; items show their raw class names until the wiki answers.", true);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            _log($"ItemTrackerPlugin: could not refresh names from the wiki: {ex.Message}");
+            note = ($"Could not refresh names from the wiki: {ex.Message}", true);
+        }
+        finally
+        {
+            // Whatever ended it, the button must come back.
+            Update(a => a with { Refreshing = false, NamesNote = note });
+            Publish();
+        }
+    }
+
+    private async Task RescanAsync(CancellationToken ct)
+    {
+        // A rescan during a rebuild would only queue behind it on the ingest lock.
+        if (!TryStart(a => a.Rescanning || a.Rebuilding, a => a with { Rescanning = true, LogsNote = null })) return;
+        Publish();
+
+        (string Text, bool Error) note = ("The read was stopped.", true);
+        try
+        {
+            await _backend.Rescan(ct);
+            note = ("The logs were read again.", false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            _log($"ItemTrackerPlugin: could not rescan the logs: {ex.Message}");
+            note = ($"Could not read the logs: {ex.Message}", true);
+        }
+        finally
+        {
+            Update(a => a with { Rescanning = false, LogsNote = note });
+            Publish();
+        }
+    }
+
+    /// <summary>Marks an action busy unless it already is; false means it is running and this ask is dropped.</summary>
+    private bool TryStart(Func<SettingsActivity, bool> busy, Func<SettingsActivity, SettingsActivity> start)
+    {
+        lock (_gate)
+        {
+            if (busy(_activity)) return false;
+            _activity = start(_activity);
+            return true;
+        }
+    }
+
+    private void Update(Func<SettingsActivity, SettingsActivity> change)
+    {
+        lock (_gate) _activity = change(_activity);
+    }
+
+    /// <summary>Cancels what is running and waits for it: a rebuild ends with the store it writes to.</summary>
+    public async ValueTask DisposeAsync()
+    {
+        Task[] running;
+        lock (_gate)
+        {
+            _stop.Cancel();
+            running = [.. _running];
+        }
+
+        await Task.WhenAll(running);
+        _stop.Dispose();
+    }
+}

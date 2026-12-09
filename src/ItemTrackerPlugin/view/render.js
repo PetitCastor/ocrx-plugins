@@ -1,13 +1,18 @@
 // Builds the Item Tracker view into a DOM. Everything the document says reaches the page through
 // textContent, never as markup, because item names come off the screen and out of the game's files.
-// The view only looks: there is no control that changes the ledger, and no way for the page to send
-// anything back. The only inputs are the tab, the system and place pickers, the search box and the
-// quick filters, which choose and filter what is shown, and the button that closes the reset notice.
+// The view only looks at the ledger: there is no control that changes it. The inputs of the item tabs
+// are the system and place pickers, the search box and the quick filters, which choose and filter what
+// is shown, and the button that closes the reset notice. The Settings tab (settings.js) is the one
+// place the page asks the plugin for anything, and what it changes is settings, never the ledger.
 
+import { el } from "./dom.js";
+import { renderSettings } from "./settings.js";
 import {
   TABS, byPlace, choosePlace, entries, filtering, formatTime, placeTree, purchaseText, quickFilters, searched,
   stateHelp, stateLabel, unreadReset, visible,
 } from "./model.js";
+
+export const SETTINGS_TAB = "settings";
 
 const SHIPS_NOTE =
   "Each ship's lockers are tied to it by the ids the game gives them. A locker no known ship accounts for is grouped under the model its name gives.";
@@ -20,13 +25,6 @@ const DROPPED_NOTE =
 const DEATHS_NOTE =
   "What was in your backpack and armour when you died. The gear you wore comes back when you respawn, so it is not listed, and a death in a station or landing zone leaves no body: the game gives everything back. Items stay here until you loot them back. The game removes your body after a while and does not log when.";
 
-function el(doc, tag, className, text) {
-  const node = doc.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined && text !== null) node.textContent = String(text);
-  return node;
-}
-
 function stateBadge(doc, state) {
   const badge = el(doc, "span", `badge badge-${state}`, stateLabel(state));
   badge.setAttribute("title", stateHelp(state));
@@ -38,15 +36,27 @@ function stateBadge(doc, state) {
  * @param {object} options
  * @param {Document} options.doc the document to create nodes with
  * @param {object|null} options.data the plugin's document, or null before the first one arrives
+ * @param {object|null} [options.settings] the settings in effect, or null before the plugin has sent them
+ * @param {{logDir: string, inceptionDate: string, dirty: boolean}} [options.draft] the log source being edited
  * @param {{tab: string, query: string, selected: string|null, place: string|null, category: string|null,
  *   bought: boolean, resetSeen: string|null}} options.ui
  * @param {{tab: Function, query: Function, select: Function, place: Function, category: Function,
- *   bought: Function, dismissReset: Function}} options.on
+ *   bought: Function, dismissReset: Function, settings: object}} options.on
  */
-export function renderView(root, { doc, data, ui, on }) {
+export function renderView(root, { doc, data, settings = null, draft = { logDir: "", inceptionDate: "", dirty: false }, ui, on }) {
   const shell = el(doc, "div", "shell");
   const head = header(doc, ui, on);
   shell.append(head);
+
+  // Settings work before the first read of the logs: a wrong log folder is why there would be none.
+  if (ui.tab === SETTINGS_TAB) {
+    const body = el(doc, "div", "body");
+    body.append(renderSettings(doc, settings, draft, on.settings));
+    shell.append(body);
+    if (data) shell.append(statusLine(doc, data));
+    root.replaceChildren(shell);
+    return;
+  }
 
   if (!data) {
     shell.append(el(doc, "p", "empty", "Waiting for the tracker's first read of your logs."));
@@ -126,7 +136,7 @@ function resetNotice(doc, reset, on) {
     el(doc, "p", "", `On ${String(reset.at).slice(0, 10)}, with ${reset.game}, you reset your character${home}.`),
     el(doc, "p", "", `The tracker started over with it${cleared}. It now shows only what the logs have shown since: ` +
       "open your new home's inventory and gear up, and each item reappears as you move it. " +
-      "The wipe date in the plugin's settings moves to the day of the reset."),
+      "The inception date in Settings moves to the day of the reset."),
   );
   const ok = el(doc, "button", "notice-ok", "OK");
   ok.setAttribute("type", "button");
@@ -152,13 +162,17 @@ function header(doc, ui, on) {
   head.append(el(doc, "h1", "title", "Item Tracker"));
 
   const tabs = el(doc, "nav", "tabs");
-  for (const tab of TABS) {
-    const button = el(doc, "button", tab.id === ui.tab ? "tab tab-on" : "tab", tab.label);
+  const tabButton = (id, label, extra) => {
+    const button = el(doc, "button", `${id === ui.tab ? "tab tab-on" : "tab"}${extra}`, label);
     button.setAttribute("type", "button");
-    button.onclick = () => on.tab(tab.id);
+    button.onclick = () => on.tab(id);
     tabs.append(button);
-  }
+  };
+  for (const tab of TABS) tabButton(tab.id, tab.label, "");
+  // Not one of TABS: it lists no items, so the search and the filters do not apply to it.
+  tabButton(SETTINGS_TAB, "Settings", " tab-settings");
   head.append(tabs);
+  if (ui.tab === SETTINGS_TAB) return head;
 
   const search = el(doc, "input", "search");
   search.setAttribute("type", "search");
