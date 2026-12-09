@@ -2,9 +2,10 @@
 
 ## Supported versions
 
-Only the latest release of each plugin receives fixes: the latest stable
-[release](https://github.com/PetitCastor/ocrx-plugins/releases/latest) for SignaturePlugin, and the
-latest preview tag for Item Tracker. The OCRX engine offers plugin updates when they are published,
+Only the latest stable release of each plugin receives fixes: the release that plugin's entry in
+[`plugins.json`](plugins.json) points to. Each plugin has its own version line, so a plugin's
+latest release is not necessarily the newest one on the
+[releases page](https://github.com/PetitCastor/ocrx-plugins/releases). The OCRX engine offers plugin updates when they are published,
 so fixes reach users through a new release.
 
 ## Reporting a vulnerability

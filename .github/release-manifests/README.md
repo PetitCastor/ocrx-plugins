@@ -8,10 +8,10 @@ than one descriptor, or when the descriptor's own `tag` field disagrees with its
 
 ```json
 {
-  "tag": "v2.7.2",
+  "tag": "v2.7.2-signature",
   "channel": "stable",
   "plugins": ["SignaturePlugin"],
-  "notes": "SignaturePlugin v2.7.2. Built on Ocrx.Sdk 2.7.0.",
+  "notes": "SignaturePlugin 2.7.2. Built on Ocrx.Sdk 2.7.0.",
   "changes": [
     "Fixed: The overlay no longer flickers when the badge is lost for one frame.",
     "Added: A setting to hide the overlay while the game is paused."
@@ -36,7 +36,7 @@ on top of the previous stable release's, so the file always carries the whole hi
 
 CI validates every descriptor a pull request adds or changes whose tag has not shipped, `changes` included, before it can merge. Descriptors
 from before `changes` existed are history and are not re-checked. A stable descriptor is also checked
-against the latest stable release: its tag must be strictly greater, and the bump must cover `changes`
+against the latest stable release of the same plugin: its tag must be strictly greater, and the bump must cover `changes`
 (an `Added` entry needs at least a minor bump, `Changed`, `Fixed` and `Removed` at least a patch bump).
 
 There is no engine version to record in the descriptor. The plugin is tested against the latest release
@@ -54,9 +54,10 @@ A preview descriptor looks the same with `"channel": "preview"`, a preview tag, 
 }
 ```
 
-Stable tags use `v<major>.<minor>.<patch>`. Preview tags use
-`v<major>.<minor>.<patch>-<plugin>-<alpha|beta|rc>.<n>` and select exactly one plugin.
+Every descriptor selects exactly one plugin, and its tag names that plugin. Stable tags use
+`v<major>.<minor>.<patch>-<plugin>`; preview tags use `v<major>.<minor>.<patch>-<plugin>-<alpha|beta|rc>.<n>`.
+The plain `v<major>.<minor>.<patch>` descriptors above are SignaturePlugin's history from before each
+plugin had its own version line; no new descriptor may use that form.
 
-`SignaturePlugin` and `ItemTrackerPlugin` (preview tag short name `itemtracker`) are the selectable
-plugins; see `RELEASING.md` for why the other two under `src/` are not, and why `ItemTrackerPlugin`
-stays on the preview channel for now.
+`SignaturePlugin` (short name `signature`) and `ItemTrackerPlugin` (short name `itemtracker`) are the
+selectable plugins; see `RELEASING.md` for why the other two under `src/` are not.

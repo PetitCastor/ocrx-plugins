@@ -4,7 +4,7 @@
     "name": "SignaturePlugin",
     "clientName": "SignaturePlugin",
     "description": "Matches scan signature values to ore clusters and debris panels.",
-    "downloadUrl": "https://github.com/PetitCastor/ocrx-plugins/releases/latest/download/SignaturePlugin-win-x64.zip",
+    "downloadUrl": "https://github.com/PetitCastor/ocrx-plugins/releases/download/v2.10.1/SignaturePlugin-win-x64.zip",
     "game": "star-citizen"
   }
 ]

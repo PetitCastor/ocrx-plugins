@@ -6,7 +6,7 @@
 #
 # The engine's plugin manager reads CHANGELOG.md off the release (ocrx-engine PluginChangelogSource) to
 # show what an update changes. The release workflow decides which previous asset, if any, to build on:
-# a stable release builds on the previous stable release; a preview release carries only its own section,
+# a stable release builds on the previous stable release of the same plugin; a preview release carries only its own section,
 # because previews are pinned and have no "latest" lineage. This script is a pure function of its inputs.
 #
 # Section layout copied from ocrx-engine's .github/tools/Build-Changelog.ps1 (no cross-repository
