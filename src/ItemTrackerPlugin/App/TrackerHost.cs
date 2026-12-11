@@ -42,9 +42,9 @@ internal sealed class TrackerHost : IAsyncDisposable
         _wiki = new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
         _wiki.DefaultRequestHeaders.UserAgent.ParseAdd(WikiUserAgent);
         var names = new WikiNameService(Db, _wiki);
-        var places = new PlaceNameService(Db, Options, _wiki);
+        Places = new PlaceNameService(Db, Options, _wiki);
         State = new TrackerState(Db, names, Options, _loggers.CreateLogger<TrackerState>());
-        Watcher = new LogWatchService(Options, Db, State, names, places, _loggers.CreateLogger<LogWatchService>());
+        Watcher = new LogWatchService(Options, Db, State, names, Places, _loggers.CreateLogger<LogWatchService>());
     }
 
     public string DataRoot { get; }
@@ -53,6 +53,9 @@ internal sealed class TrackerHost : IAsyncDisposable
     public TrackerDb Db { get; }
     public LogWatchService Watcher { get; }
     public TrackerState State { get; }
+
+    /// <summary>The station names checked against the wiki; the item names are <see cref="TrackerState.Names"/>.</summary>
+    public PlaceNameService Places { get; }
 
     /// <summary>
     /// Builds the stack and starts following the logs. A replay gets a throwaway root under the temp

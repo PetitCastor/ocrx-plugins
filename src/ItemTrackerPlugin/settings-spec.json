@@ -10,10 +10,10 @@
     },
     {
       "id": "wipeDate",
-      "label": "Wipe date",
+      "label": "Inception date",
       "type": 4,
       "value": "",
-      "help": "yyyy-MM-dd. Everything logged before it is ignored. Blank reads the whole history. Changing it rebuilds the ledger from the logs.",
+      "help": "yyyy-MM-dd, such as the day of the last wipe. Everything logged before it is ignored. Blank reads the whole history. Changing it rebuilds the ledger from the logs. The Item Tracker window's Settings tab has a date picker for it.",
       "group": "Logs"
     },
     {
