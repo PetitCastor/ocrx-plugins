@@ -47,6 +47,21 @@ public sealed class SettingsMessageTests
         Assert.Null(data["logsNote"]);
     }
 
+    [Fact]
+    public void The_last_reset_is_sent_as_its_utc_day_and_none_as_null()
+    {
+        var evening = new SettingsActivity(FindingReset: true, LastReset: new DateTimeOffset(2026, 11, 13, 21, 30, 0, TimeSpan.FromHours(-5)));
+        var data = JsonNode.Parse(SettingsMessage.From(new TrackerOptions { LogDir = "x" }, "x", null, null, evening))!["data"]!;
+
+        // The wipe date a reset calls for is its UTC day (TrackerOptions.WipeDateFor), as a followed reset sets it.
+        Assert.Equal("2026-11-14", data["lastReset"]!.GetValue<string>());
+        Assert.True(data["findingReset"]!.GetValue<bool>());
+
+        var none = JsonNode.Parse(SettingsMessage.From(new TrackerOptions { LogDir = "x" }, "x", null, null, SettingsActivity.Idle))!["data"]!;
+        Assert.Null(none["lastReset"]);
+        Assert.False(none["findingReset"]!.GetValue<bool>());
+    }
+
     /// <summary>
     /// The page matches these strings, and these field names; a rename on one side only would leave the tab
     /// waiting forever or its buttons asking for nothing.

@@ -22,6 +22,8 @@ public sealed class WindowSettingsTests : IDisposable
     private Func<CancellationToken, Task<IReadOnlyList<WikiRefreshCallerPipeline.Failure>>> _refresh =
         _ => Task.FromResult<IReadOnlyList<WikiRefreshCallerPipeline.Failure>>([]);
     private Func<CancellationToken, Task> _rescan = _ => Task.CompletedTask;
+    private readonly List<string> _searched = [];
+    private Func<string, CancellationToken, DateTimeOffset?> _findLastReset = (_, _) => null;
 
     public WindowSettingsTests()
     {
@@ -49,6 +51,11 @@ public sealed class WindowSettingsTests : IDisposable
             ApplyTheme = _themes.Add,
             SettingsChanged = () => Interlocked.Increment(ref _settingsChanged),
             LogSourceChanged = () => Interlocked.Increment(ref _logSourceChanged),
+            FindLastReset = (dir, ct) =>
+            {
+                lock (_searched) _searched.Add(dir);
+                return _findLastReset(dir, ct);
+            },
         },
         message => { lock (_posted) _posted.Add(message); },
         message => { lock (_logged) _logged.Add(message); },
@@ -344,6 +351,91 @@ public sealed class WindowSettingsTests : IDisposable
         Assert.True(cancelled.Task.IsCompleted);
         Assert.True(running.IsCompletedSuccessfully);
         Assert.Equal(TaskStatus.RanToCompletion, settings.Accept(new ViewCommand(ViewCommandKind.RescanLogs)).Status);
+    }
+
+    private static readonly DateTimeOffset ResetAt = DateTimeOffset.Parse("2026-11-13T14:25:59.796Z");
+
+    [Fact]
+    public async Task The_last_reset_is_sent_as_the_day_the_date_field_takes()
+    {
+        _findLastReset = (_, _) => ResetAt;
+        await using var settings = Create();
+
+        await settings.FindLastReset();
+
+        Assert.Equal([@"E:\SC\LIVE"], _searched);
+        Assert.Equal("2026-11-13", Last["lastReset"]!.GetValue<string>());
+        Assert.False(Last["findingReset"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public async Task A_blank_log_folder_is_searched_where_the_tracker_finds_it()
+    {
+        Options.LogDir = " ";
+        await using var settings = Create();
+
+        await settings.FindLastReset();
+
+        Assert.Equal([DefaultLogDir], _searched);
+        Assert.Null(Last["lastReset"]);
+    }
+
+    [Fact]
+    public async Task The_tab_sees_the_search_running()
+    {
+        var release = new TaskCompletionSource();
+        var started = new TaskCompletionSource();
+        _findLastReset = (_, _) =>
+        {
+            started.TrySetResult();
+            release.Task.Wait();
+            return ResetAt;
+        };
+        await using var settings = Create();
+
+        var running = settings.FindLastReset();
+        await started.Task;
+        Assert.True(Last["findingReset"]!.GetValue<bool>());
+
+        release.SetResult();
+        await running;
+        Assert.False(Last["findingReset"]!.GetValue<bool>());
+        Assert.Equal("2026-11-13", Last["lastReset"]!.GetValue<string>());
+    }
+
+    /// <summary>A save can change the folder, and a rescan can read a reset the game just logged.</summary>
+    [Fact]
+    public async Task A_save_and_a_rescan_each_look_for_the_last_reset_again()
+    {
+        using var searches = new SemaphoreSlim(0);
+        _findLastReset = (_, _) =>
+        {
+            searches.Release();
+            return null;
+        };
+        await using var settings = Create();
+
+        await settings.Accept(new ViewCommand(ViewCommandKind.SaveLogSource, LogDir: "a", InceptionDate: ""));
+        Assert.True(await searches.WaitAsync(TimeSpan.FromSeconds(10)), "no search after the save");
+
+        await settings.Accept(new ViewCommand(ViewCommandKind.RescanLogs));
+        Assert.True(await searches.WaitAsync(TimeSpan.FromSeconds(10)), "no search after the rescan");
+    }
+
+    [Fact]
+    public async Task A_search_that_fails_keeps_the_reset_found_before_and_says_why_in_the_log()
+    {
+        var fail = false;
+        _findLastReset = (_, _) => fail ? throw new IOException("the disk went away") : ResetAt;
+        await using var settings = Create();
+        await settings.FindLastReset();
+
+        fail = true;
+        await settings.FindLastReset();
+
+        Assert.Equal("2026-11-13", Last["lastReset"]!.GetValue<string>());
+        Assert.False(Last["findingReset"]!.GetValue<bool>());
+        lock (_logged) Assert.Contains(_logged, l => l.Contains("the disk went away", StringComparison.Ordinal));
     }
 
     public void Dispose()

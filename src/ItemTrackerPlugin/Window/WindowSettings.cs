@@ -26,7 +26,9 @@ internal sealed class WindowSettings : IAsyncDisposable
     private readonly Lock _gate = new();
     private readonly Lock _publishGate = new();
     private readonly HashSet<Task> _running = [];
+    private readonly SemaphoreSlim _findGate = new(1, 1);
     private SettingsActivity _activity = SettingsActivity.Idle;
+    private int _findsPending;
 
     public WindowSettings(
         TrackerOptions options, string settingsPath, WindowSettingsBackend backend, Action<string> post,
@@ -69,14 +71,24 @@ internal sealed class WindowSettings : IAsyncDisposable
     /// Starts <paramref name="command"/> on the pool and returns its task, which never faults; dispose
     /// waits for every one still running.
     /// </summary>
-    public Task Accept(ViewCommand command)
+    public Task Accept(ViewCommand command) => Run(ct => HandleAsync(command, ct));
+
+    /// <summary>
+    /// Looks for the newest character reset in the log folder in effect and sends the tab what it found,
+    /// for its "Set to last patch reset" button. Called once the window is up and again whenever the
+    /// folder or the logs may have changed. Searches run one after the other, so the last one asked for
+    /// is the one the tab keeps. The task never faults.
+    /// </summary>
+    public Task FindLastReset() => Run(FindLastResetAsync);
+
+    private Task Run(Func<CancellationToken, Task> action)
     {
         lock (_gate)
         {
             if (_stop.IsCancellationRequested) return Task.CompletedTask;
 
             var token = _stop.Token;
-            var task = Task.Run(() => HandleAsync(command, token));
+            var task = Task.Run(() => action(token));
             _running.Add(task);
             _ = task.ContinueWith(done =>
             {
@@ -167,6 +179,7 @@ internal sealed class WindowSettings : IAsyncDisposable
             _backend.SettingsChanged();
             Update(a => a with { Rebuilding = false, LogsNote = note, SavedRequest = request });
             Publish();
+            _ = FindLastReset();
         }
     }
 
@@ -274,6 +287,47 @@ internal sealed class WindowSettings : IAsyncDisposable
         {
             Update(a => a with { Rescanning = false, LogsNote = note });
             Publish();
+            _ = FindLastReset();
+        }
+    }
+
+    private async Task FindLastResetAsync(CancellationToken ct)
+    {
+        lock (_gate)
+        {
+            _findsPending++;
+            _activity = _activity with { FindingReset = true };
+        }
+        Publish();
+
+        var entered = false;
+        try
+        {
+            await _findGate.WaitAsync(ct);
+            entered = true;
+
+            var logDir = string.IsNullOrWhiteSpace(_options.LogDir) ? _defaultLogDir() : _options.LogDir;
+            var found = _backend.FindLastReset(logDir, ct);
+            Update(a => a with { LastReset = found });
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // The plugin is stopping: there is no page left to answer.
+            _log("ItemTrackerPlugin: the search for the last character reset stopped with the plugin.");
+        }
+        catch (Exception ex)
+        {
+            // The button keeps whatever was found before; nothing else depends on it.
+            _log($"ItemTrackerPlugin: could not look for the last character reset: {ex.Message}");
+        }
+        finally
+        {
+            if (entered) _findGate.Release();
+            lock (_gate)
+            {
+                if (--_findsPending == 0) _activity = _activity with { FindingReset = false };
+            }
+            Publish();
         }
     }
 
@@ -305,5 +359,6 @@ internal sealed class WindowSettings : IAsyncDisposable
 
         await Task.WhenAll(running);
         _stop.Dispose();
+        _findGate.Dispose();
     }
 }

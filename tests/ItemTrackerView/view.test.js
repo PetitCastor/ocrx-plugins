@@ -716,6 +716,8 @@ const SETTINGS = {
   refreshing: false,
   logsNote: null,
   namesNote: null,
+  lastReset: null,
+  findingReset: false,
 };
 
 function settingsMessage(change = {}) {
@@ -793,6 +795,35 @@ test("Clear empties the inception date, to read the whole history", () => {
 
   assert.equal(sent.at(-1).inceptionDate, "");
   assert.equal(settingsButton(root, "Clear").disabled, true);
+});
+
+test("Set to last patch reset puts the newest reset's day in the date, saved only by Save and rebuild", () => {
+  const { root, sent } = openSettings({ settings: settingsMessage({ inceptionDate: "2026-12-09", lastReset: "2026-11-13" }) });
+  const button = settingsButton(root, "Set to last patch reset (2026-11-13)");
+  assert.equal(button.disabled, false);
+
+  button.onclick();
+  assert.equal(control(root, "settings-date").value, "2026-11-13");
+  assert.equal(button.disabled, true, "the date is already the reset's");
+  assert.ok(pageText(root).includes("Not saved yet."));
+  assert.deepEqual(sent, []);
+
+  settingsButton(root, "Save and rebuild").onclick();
+  assert.equal(sent.at(-1).inceptionDate, "2026-11-13");
+});
+
+test("the last patch reset button says when it is still looking, or that the logs show none", () => {
+  const { root, view } = openSettings({ settings: settingsMessage({ findingReset: true }) });
+  assert.equal(settingsButton(root, "Looking for the last patch reset…").disabled, true);
+
+  view.receive(settingsMessage());
+  assert.equal(settingsButton(root, "No patch reset in the logs").disabled, true);
+
+  view.receive(settingsMessage({ findingReset: true, lastReset: "2026-11-13" }));
+  assert.equal(settingsButton(root, "Set to last patch reset (2026-11-13)").disabled, false, "a search under way keeps the day known");
+
+  view.receive(settingsMessage({ lastReset: SETTINGS.inceptionDate }));
+  assert.equal(settingsButton(root, `Set to last patch reset (${SETTINGS.inceptionDate})`).disabled, true, "nothing to change");
 });
 
 test("an edit survives the plugin's updates until its rebuild ends, then follows the plugin again", () => {
