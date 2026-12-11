@@ -128,9 +128,11 @@ while it runs, and answers with `{ "type": "ocrx:view-settings", "data": ... }` 
 after every change and on start; the folder picker answers `{ "type": "ocrx:folder-picked", "path" }`.
 A save carries a `request` number (random start per page load) that `savedRequest` hands back however
 the save ended, so the page lets go of exactly what it sent and keeps anything typed since. The last
-reset comes in the same message (`lastReset`, the wipe date it calls for, and `findingReset`):
-`Ingest/CharacterResetFinder` reads every log up to its first spawn, whatever the wipe date, when the
-window opens and after each save, rescan or panel edit, and keeps what it read from rotated logs. A ledger
+reset comes in the same message (`lastReset`, the wipe date it calls for, `findingReset` and
+`resetSearchFailed`): `Ingest/CharacterResetFinder` reads every log up to its first spawn, whatever the
+wipe date, and applies the resolver's rule (a creator before any spawn of a newly updated build), when
+the window opens and after each save, rescan or panel edit. It keeps what it read from rotated logs, and
+a reset found for a folder no longer in effect is dropped. A ledger
 update does not redraw the Settings tab, so an open date picker or dropdown stays open. Writes of
 `settings.json` from the panel and the tab take turns (`TrackerOptions`), so neither undoes the other.
 The window keeps the latest view document and the latest settings apart, so one never redraws the other.

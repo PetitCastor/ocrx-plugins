@@ -33,11 +33,13 @@ export function renderSettings(doc, settings, draft, on) {
 const busyWith = (settings, draft) => settings.rebuilding || settings.rescanning || draft.saving;
 const saveState = (settings, draft) =>
   settings.rebuilding || draft.saving ? "Rebuilding the ledger from the logs…" : draft.dirty ? "Not saved yet." : "";
-// The newest character reset in the logs, as the date field takes it, or null. A search for it runs when the
-// window opens and again after a save or a rescan; the date already known stays on the button meanwhile.
+// The newest patch reset in the logs, as the date field takes it, or null. A search for it runs when the
+// window opens and again after a save, a rescan or a panel edit; the date already known for the same folder
+// stays on the button meanwhile.
 const lastResetLabel = (settings) =>
   settings.lastReset ? `Set to last patch reset (${settings.lastReset})`
-    : settings.findingReset ? "Looking for the last patch reset…" : "No patch reset in the logs";
+    : settings.findingReset ? "Looking for the last patch reset…"
+      : settings.resetSearchFailed ? "Could not read the logs for a patch reset" : "No patch reset in the logs";
 const lastResetUnusable = (settings, draft) => !settings.lastReset || draft.inceptionDate === settings.lastReset;
 
 /**

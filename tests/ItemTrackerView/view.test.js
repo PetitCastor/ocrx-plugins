@@ -718,6 +718,7 @@ const SETTINGS = {
   namesNote: null,
   lastReset: null,
   findingReset: false,
+  resetSearchFailed: false,
 };
 
 function settingsMessage(change = {}) {
@@ -812,12 +813,15 @@ test("Set to last patch reset puts the newest reset's day in the date, saved onl
   assert.equal(sent.at(-1).inceptionDate, "2026-11-13");
 });
 
-test("the last patch reset button says when it is still looking, or that the logs show none", () => {
+test("the last patch reset button says when it is still looking, could not read the logs, or found none", () => {
   const { root, view } = openSettings({ settings: settingsMessage({ findingReset: true }) });
   assert.equal(settingsButton(root, "Looking for the last patch reset…").disabled, true);
 
   view.receive(settingsMessage());
   assert.equal(settingsButton(root, "No patch reset in the logs").disabled, true);
+
+  view.receive(settingsMessage({ resetSearchFailed: true }));
+  assert.equal(settingsButton(root, "Could not read the logs for a patch reset").disabled, true);
 
   view.receive(settingsMessage({ findingReset: true, lastReset: "2026-11-13" }));
   assert.equal(settingsButton(root, "Set to last patch reset (2026-11-13)").disabled, false, "a search under way keeps the day known");

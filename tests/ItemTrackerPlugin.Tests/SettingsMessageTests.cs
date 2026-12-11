@@ -56,6 +56,7 @@ public sealed class SettingsMessageTests
         // The wipe date a reset calls for is its UTC day (TrackerOptions.WipeDateFor), as a followed reset sets it.
         Assert.Equal("2026-11-14", data["lastReset"]!.GetValue<string>());
         Assert.True(data["findingReset"]!.GetValue<bool>());
+        Assert.False(data["resetSearchFailed"]!.GetValue<bool>());
 
         var none = JsonNode.Parse(SettingsMessage.From(new TrackerOptions { LogDir = "x" }, "x", null, null, SettingsActivity.Idle))!["data"]!;
         Assert.Null(none["lastReset"]);

@@ -29,6 +29,7 @@ internal sealed class WindowSettings : IAsyncDisposable
     private readonly SemaphoreSlim _findGate = new(1, 1);
     private SettingsActivity _activity = SettingsActivity.Idle;
     private int _findsPending;
+    private string? _lastResetDir;
 
     public WindowSettings(
         TrackerOptions options, string settingsPath, WindowSettingsBackend backend, Action<string> post,
@@ -74,27 +75,70 @@ internal sealed class WindowSettings : IAsyncDisposable
     public Task Accept(ViewCommand command) => Run(ct => HandleAsync(command, ct));
 
     /// <summary>
-    /// Looks for the newest character reset in the log folder in effect and sends the tab what it found,
+    /// Looks for the newest patch reset in the log folder in effect and sends the tab what it found,
     /// for its "Set to last patch reset" button. Called once the window is up and again whenever the
-    /// folder or the logs may have changed. Searches run one after the other, so the last one asked for
-    /// is the one the tab keeps. The task never faults.
+    /// folder or the logs may have changed. The task never faults.
+    /// <para>
+    /// The tab hears at once that a search is under way. Searches run one at a time and each reads the
+    /// folder only once its turn comes, so one asked for while another already waits adds nothing and
+    /// is dropped. A reset found for a folder no longer in effect is not shown.
+    /// </para>
     /// </summary>
-    public Task FindLastReset() => Run(FindLastResetAsync);
-
-    private Task Run(Func<CancellationToken, Task> action)
+    public Task FindLastReset()
     {
         lock (_gate)
         {
             if (_stop.IsCancellationRequested) return Task.CompletedTask;
 
+            // One running and one waiting: the waiting one will read the newest folder anyway.
+            if (_findsPending >= 2) return Task.CompletedTask;
+
+            _findsPending++;
+            var folderMoved = !string.Equals(_lastResetDir, SearchedLogDir(), StringComparison.OrdinalIgnoreCase);
+            _activity = _activity with
+            {
+                FindingReset = true,
+                LastReset = folderMoved ? null : _activity.LastReset,
+                ResetSearchFailed = folderMoved ? false : _activity.ResetSearchFailed,
+            };
+        }
+        Publish();
+
+        if (TryRun(FindLastResetAsync, out var task)) return task;
+
+        // The plugin stopped before the search could start: settled here, as nothing else will.
+        lock (_gate) _findsPending--;
+        return task;
+    }
+
+    private string SearchedLogDir() =>
+        string.IsNullOrWhiteSpace(_options.LogDir) ? _defaultLogDir() : _options.LogDir;
+
+    private Task Run(Func<CancellationToken, Task> action)
+    {
+        TryRun(action, out var task);
+        return task;
+    }
+
+    /// <summary>Starts <paramref name="action"/> on the pool; false, with a completed task, once the plugin is stopping.</summary>
+    private bool TryRun(Func<CancellationToken, Task> action, out Task task)
+    {
+        lock (_gate)
+        {
+            if (_stop.IsCancellationRequested)
+            {
+                task = Task.CompletedTask;
+                return false;
+            }
+
             var token = _stop.Token;
-            var task = Task.Run(() => action(token));
+            task = Task.Run(() => action(token));
             _running.Add(task);
             _ = task.ContinueWith(done =>
             {
                 lock (_gate) _running.Remove(done);
             }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-            return task;
+            return true;
         }
     }
 
@@ -293,22 +337,16 @@ internal sealed class WindowSettings : IAsyncDisposable
 
     private async Task FindLastResetAsync(CancellationToken ct)
     {
-        lock (_gate)
-        {
-            _findsPending++;
-            _activity = _activity with { FindingReset = true };
-        }
-        Publish();
-
         var entered = false;
+        var logDir = "";
         try
         {
             await _findGate.WaitAsync(ct);
             entered = true;
 
-            var logDir = string.IsNullOrWhiteSpace(_options.LogDir) ? _defaultLogDir() : _options.LogDir;
+            logDir = SearchedLogDir();
             var found = _backend.FindLastReset(logDir, ct);
-            Update(a => a with { LastReset = found });
+            Settle(logDir, a => a with { LastReset = found, ResetSearchFailed = false });
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -317,8 +355,9 @@ internal sealed class WindowSettings : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            // The button keeps whatever was found before; nothing else depends on it.
+            // The button keeps whatever was found before in this folder; nothing else depends on it.
             _log($"ItemTrackerPlugin: could not look for the last character reset: {ex.Message}");
+            Settle(logDir, a => a with { ResetSearchFailed = true });
         }
         finally
         {
@@ -328,6 +367,17 @@ internal sealed class WindowSettings : IAsyncDisposable
                 if (--_findsPending == 0) _activity = _activity with { FindingReset = false };
             }
             Publish();
+        }
+    }
+
+    /// <summary>Takes a search's answer, unless the folder it read is no longer the one in effect.</summary>
+    private void Settle(string logDir, Func<SettingsActivity, SettingsActivity> change)
+    {
+        lock (_gate)
+        {
+            if (!string.Equals(logDir, SearchedLogDir(), StringComparison.OrdinalIgnoreCase)) return;
+            _lastResetDir = logDir;
+            _activity = change(_activity);
         }
     }
 

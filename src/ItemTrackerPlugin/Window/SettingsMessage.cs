@@ -47,6 +47,7 @@ internal static class SettingsMessage
                 ? TrackerOptions.WipeDateFor(reset).ToString(DateFormat, CultureInfo.InvariantCulture)
                 : null,
             ["findingReset"] = activity.FindingReset,
+            ["resetSearchFailed"] = activity.ResetSearchFailed,
         };
         return new JsonObject { ["type"] = Type, ["data"] = data }.ToJsonString();
     }
