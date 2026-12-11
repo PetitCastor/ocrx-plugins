@@ -298,7 +298,7 @@ test("a name that looks like markup is shown as text and builds no element", () 
   assert.equal(all(root).filter((n) => n.tag === "b").length, 0);
 });
 
-test("nothing on the page can change the ledger: no edit control, only search and navigation", () => {
+test("nothing on an item tab can change the ledger: no edit control, only search and navigation", () => {
   const { root } = open();
   openItem(root, "CRUZ Dark");
 
@@ -313,7 +313,7 @@ test("nothing on the page can change the ledger: no edit control, only search an
   const labels = all(root)
     .filter((n) => n.tag === "button" && n.className !== "item-button" && !n.className.startsWith("chip"))
     .map((n) => n.textContent);
-  assert.deepEqual(labels, ["Locations", "Ships", "Dropped", "Lost at death", "Close"]);
+  assert.deepEqual(labels, ["Locations", "Ships", "Dropped", "Lost at death", "Settings", "Close"]);
   const everyButton = all(root).filter((n) => n.tag === "button").map((n) => texts(n).join(" "));
   for (const word of ["Edit", "Rename", "Adjust", "Delete", "Save", "Add", "Confirm", "Correct"]) {
     assert.ok(!everyButton.some((l) => l.includes(word)), word);
@@ -698,4 +698,303 @@ test("choosing a place: picked, else here, else newest activity, else first, els
   assert.equal(choosePlace(places(c), null, null), "c");
   assert.equal(choosePlace([], "a", "a"), null);
   assert.deepEqual(placeTree({ systems: [] }, [], false), []);
+});
+
+// The Settings tab. Its requests go to the plugin through `send`; what it shows is what the plugin says
+// is in effect, posted as { type: "ocrx:view-settings", data }.
+
+const SETTINGS = {
+  logDir: "E:\\Games\\StarCitizen\\LIVE",
+  defaultLogDir: "C:\\Program Files\\Roberts Space Industries\\StarCitizen\\LIVE",
+  inceptionDate: "2026-10-10",
+  openAtStartup: true,
+  theme: "system",
+  themes: [{ value: "system", label: "Follow Windows" }, { value: "light", label: "Light" }, { value: "dark", label: "Dark" }],
+  wiki: { items: "2026-12-01T08:30:00Z", places: null },
+  rebuilding: false,
+  rescanning: false,
+  refreshing: false,
+  logsNote: null,
+  namesNote: null,
+};
+
+function settingsMessage(change = {}) {
+  return { type: "ocrx:view-settings", data: { ...SETTINGS, ...change } };
+}
+
+function openSettings({ settings = settingsMessage(), document = data } = {}) {
+  const root = new FakeNode("div");
+  const sent = [];
+  const view = createView(root, fakeDoc, undefined, (message) => sent.push(message));
+  // As main.js does on load: the tabs are there before anything arrives.
+  view.draw();
+  if (document) view.receive(document);
+  if (settings) view.receive(settings);
+  click(root, "Settings");
+  return { root, view, sent };
+}
+
+function control(root, className) {
+  const node = all(root).find((n) => n.classList.contains(className));
+  assert.ok(node, `no ${className}`);
+  return node;
+}
+
+function settingsButton(root, label) {
+  const node = all(root).find((n) => n.tag === "button" && n.textContent === label);
+  assert.ok(node, `no button "${label}"`);
+  return node;
+}
+
+test("the Settings tab opens before the first read of the logs, and waits for the plugin's values", () => {
+  const { root, view } = openSettings({ settings: null, document: null });
+  assert.ok(pageText(root).includes("Waiting for the tracker to start."));
+  assert.ok(!all(root).some((n) => n.classList.contains("search")), "no search on the Settings tab");
+
+  view.receive(settingsMessage());
+  assert.equal(control(root, "settings-logdir").value, SETTINGS.logDir);
+  assert.equal(control(root, "settings-date").value, "2026-10-10");
+  assert.equal(control(root, "settings-date").attributes.type, "date");
+});
+
+test("the Settings tab shows the values in effect and when the wiki names were downloaded", () => {
+  const { root } = openSettings();
+  const page = pageText(root);
+
+  assert.ok(page.includes(`Blank finds it: ${SETTINGS.defaultLogDir}`));
+  assert.ok(page.includes("Inception date"));
+  assert.ok(page.includes("2026-12-01 08:30 UTC"));
+  assert.ok(page.includes("never downloaded"));
+  assert.equal(control(root, "settings-open").checked, true);
+  assert.equal(control(root, "settings-theme").value, "system");
+  assert.deepEqual(control(root, "settings-theme").children.map((o) => o.textContent), ["Follow Windows", "Light", "Dark"]);
+});
+
+test("Save and rebuild waits for an edit, then sends the log folder and the inception date", () => {
+  const { root, sent } = openSettings();
+  assert.equal(settingsButton(root, "Save and rebuild").disabled, true);
+
+  const date = control(root, "settings-date");
+  date.value = "2026-11-20";
+  date.onchange();
+  assert.equal(settingsButton(root, "Save and rebuild").disabled, false);
+  assert.ok(pageText(root).includes("Not saved yet."));
+
+  settingsButton(root, "Save and rebuild").onclick();
+  assert.deepEqual(sent, [
+    { type: "ocrx:command", command: "saveLogSource", request: sent[0].request, logDir: SETTINGS.logDir, inceptionDate: "2026-11-20" },
+  ]);
+});
+
+test("Clear empties the inception date, to read the whole history", () => {
+  const { root, sent } = openSettings();
+  settingsButton(root, "Clear").onclick();
+  settingsButton(root, "Save and rebuild").onclick();
+
+  assert.equal(sent.at(-1).inceptionDate, "");
+  assert.equal(settingsButton(root, "Clear").disabled, true);
+});
+
+test("an edit survives the plugin's updates until its rebuild ends, then follows the plugin again", () => {
+  const { root, view, sent } = openSettings();
+  const dir = control(root, "settings-logdir");
+  dir.value = "D:\\SC\\LIVE";
+  dir.oninput();
+
+  view.receive(settingsMessage({ refreshing: true }));
+  assert.equal(control(root, "settings-logdir").value, "D:\\SC\\LIVE", "an unrelated update keeps the edit");
+
+  settingsButton(root, "Save and rebuild").onclick();
+  view.receive(settingsMessage({ rebuilding: true }));
+  assert.ok(pageText(root).includes("Rebuilding the ledger from the logs…"));
+  assert.equal(settingsButton(root, "Save and rebuild").disabled, true);
+
+  view.receive(settingsMessage({ logDir: "D:\\SC\\LIVE", logsNote: { text: "Saved. The ledger was rebuilt from the logs.", error: false }, savedRequest: sent.at(-1).request }));
+  assert.ok(pageText(root).includes("Saved. The ledger was rebuilt from the logs."));
+  assert.equal(settingsButton(root, "Save and rebuild").disabled, true, "nothing left to save");
+
+  view.receive(settingsMessage({ logDir: "F:\\Other" }));
+  assert.equal(control(root, "settings-logdir").value, "F:\\Other", "the panel's change shows once nothing is being edited");
+});
+
+test("a save the plugin refused keeps the edit to correct, with the reason", () => {
+  const { root, view, sent } = openSettings();
+  const dir = control(root, "settings-logdir");
+  dir.value = "Z:\\nowhere";
+  dir.oninput();
+  settingsButton(root, "Save and rebuild").onclick();
+
+  view.receive(settingsMessage({ rebuilding: true }));
+  view.receive(settingsMessage({ logsNote: { text: "Nothing was saved: Log directory does not exist: Z:\\nowhere", error: true }, savedRequest: sent.at(-1).request }));
+
+  assert.equal(control(root, "settings-logdir").value, "Z:\\nowhere");
+  assert.equal(all(root).find((n) => n.className === "result result-error")?.textContent,
+    "Nothing was saved: Log directory does not exist: Z:\\nowhere");
+  assert.equal(settingsButton(root, "Save and rebuild").disabled, false);
+});
+
+test("the folder picker's answer fills the log folder without saving it", () => {
+  const { root, view, sent } = openSettings();
+  settingsButton(root, "Browse…").onclick();
+  assert.deepEqual(sent, [{ type: "ocrx:command", command: "browseLogDir", logDir: SETTINGS.logDir }]);
+
+  view.receive({ type: "ocrx:folder-picked", path: "G:\\StarCitizen\\PTU" });
+  assert.equal(control(root, "settings-logdir").value, "G:\\StarCitizen\\PTU");
+  assert.equal(sent.length, 1);
+  assert.equal(settingsButton(root, "Save and rebuild").disabled, false);
+});
+
+test("the actions and the window settings each send their request", () => {
+  const { root, sent } = openSettings();
+  settingsButton(root, "Refresh from wiki").onclick();
+  settingsButton(root, "Rescan logs now").onclick();
+  const open = control(root, "settings-open");
+  open.checked = false;
+  open.onchange();
+  const theme = control(root, "settings-theme");
+  theme.value = "dark";
+  theme.onchange();
+
+  assert.deepEqual(sent.map((m) => [m.type, m.command, m.value]), [
+    ["ocrx:command", "refreshWiki", undefined],
+    ["ocrx:command", "rescanLogs", undefined],
+    ["ocrx:command", "setOpenAtStartup", false],
+    ["ocrx:command", "setTheme", "dark"],
+  ]);
+});
+
+test("a running action shows it and cannot be asked for again", () => {
+  const { root, view } = openSettings();
+  view.receive(settingsMessage({ refreshing: true, rescanning: true }));
+
+  assert.equal(settingsButton(root, "Downloading from the wiki…").disabled, true);
+  assert.equal(settingsButton(root, "Reading the logs…").disabled, true);
+
+  view.receive(settingsMessage({ namesNote: { text: "Could not download item names: offline.", error: true } }));
+  assert.equal(settingsButton(root, "Refresh from wiki").disabled, false);
+  assert.ok(pageText(root).includes("Could not download item names: offline."));
+});
+
+test("settings messages never touch the item tabs, and a malformed one is dropped", () => {
+  const { root, view } = open();
+  const before = pageText(root);
+
+  view.receive(settingsMessage());
+  view.receive({ type: "ocrx:view-settings", data: "nonsense" });
+  view.receive({ type: "ocrx:folder-picked", path: 42 });
+
+  assert.equal(pageText(root), before);
+});
+
+test("each save carries a number of its own, from a start no earlier page shares", () => {
+  const first = openSettings();
+  const second = openSettings();
+  for (const { root } of [first, second]) {
+    settingsButton(root, "Clear").onclick();
+    settingsButton(root, "Save and rebuild").onclick();
+  }
+
+  assert.equal(typeof first.sent[0].request, "number");
+  assert.ok(Number.isInteger(first.sent[0].request) && first.sent[0].request < 2 ** 31);
+  assert.notEqual(first.sent[0].request, second.sent[0].request);
+});
+
+test("what is typed while a save rebuilds is newer than what was saved, and stays", () => {
+  const { root, view, sent } = openSettings();
+  const date = control(root, "settings-date");
+  date.value = "2026-11-20";
+  date.onchange();
+  settingsButton(root, "Save and rebuild").onclick();
+  view.receive(settingsMessage({ rebuilding: true }));
+
+  const again = control(root, "settings-date");
+  again.value = "2026-11-25";
+  again.onchange();
+  view.receive(settingsMessage({ inceptionDate: "2026-11-20", logsNote: { text: "Saved.", error: false }, savedRequest: sent.at(-1).request }));
+
+  assert.equal(control(root, "settings-date").value, "2026-11-25");
+  assert.equal(settingsButton(root, "Save and rebuild").disabled, false);
+});
+
+test("an update that is not the end of the save just sent leaves the edit waiting for it", () => {
+  const { root, view, sent } = openSettings();
+  const dir = control(root, "settings-logdir");
+  dir.value = "D:\\SC\\LIVE";
+  dir.oninput();
+  settingsButton(root, "Save and rebuild").onclick();
+  const request = sent.at(-1).request;
+
+  // An earlier save's error, still in effect, arrives with another update before this save starts.
+  view.receive(settingsMessage({ logsNote: { text: "Nothing was saved.", error: true }, savedRequest: request - 1, refreshing: true }));
+  assert.equal(control(root, "settings-logdir").value, "D:\\SC\\LIVE");
+
+  view.receive(settingsMessage({ logDir: "D:\\SC\\LIVE", logsNote: { text: "Saved.", error: false }, savedRequest: request }));
+  assert.equal(settingsButton(root, "Save and rebuild").disabled, true);
+  view.receive(settingsMessage({ logDir: "F:\\Other" }));
+  assert.equal(control(root, "settings-logdir").value, "F:\\Other");
+});
+
+test("a field left alone keeps following the plugin while the other is edited", () => {
+  const { root, view } = openSettings();
+  const dir = control(root, "settings-logdir");
+  dir.value = "D:\\SC\\LIVE";
+  dir.oninput();
+
+  // A character reset moved the date forward meanwhile.
+  view.receive(settingsMessage({ inceptionDate: "2026-12-05" }));
+
+  assert.equal(control(root, "settings-date").value, "2026-12-05");
+  assert.equal(control(root, "settings-logdir").value, "D:\\SC\\LIVE");
+});
+
+test("a log pass does not redraw the Settings tab under an open picker", () => {
+  const { root, view } = openSettings();
+  const before = control(root, "settings-date");
+
+  view.receive(data);
+
+  assert.equal(control(root, "settings-date"), before);
+});
+
+test("a second click on Save and rebuild before the plugin answers sends nothing more", () => {
+  const { root, view, sent } = openSettings();
+  const date = control(root, "settings-date");
+  date.value = "2026-11-20";
+  date.onchange();
+
+  settingsButton(root, "Save and rebuild").onclick();
+  assert.equal(settingsButton(root, "Save and rebuild").disabled, true, "grey at once, not when the rebuild starts");
+  settingsButton(root, "Save and rebuild").onclick();
+  assert.equal(sent.filter((m) => m.command === "saveLogSource").length, 1);
+
+  view.receive(settingsMessage({ inceptionDate: "2026-11-20", logsNote: { text: "Saved.", error: false }, savedRequest: sent.at(-1).request }));
+  assert.ok(!pageText(root).includes("Not saved yet."), "the answer lets go of the draft");
+
+  control(root, "settings-date").value = "2026-11-21";
+  control(root, "settings-date").onchange();
+  settingsButton(root, "Save and rebuild").onclick();
+  assert.equal(sent.filter((m) => m.command === "saveLogSource").length, 2, "the next edit can be saved");
+});
+
+test("editing the log source keeps its fields in place, so a date typed digit by digit is not cut short", () => {
+  const { root } = openSettings();
+  const date = control(root, "settings-date");
+  const dir = control(root, "settings-logdir");
+
+  date.value = "2026-11-20";
+  date.onchange();
+  dir.value = "D:\\SC\\LIVE";
+  dir.oninput();
+  date.value = "2026-11-21";
+  date.onchange();
+
+  assert.equal(control(root, "settings-date"), date);
+  assert.equal(control(root, "settings-logdir"), dir);
+  assert.equal(settingsButton(root, "Save and rebuild").disabled, false);
+  assert.ok(pageText(root).includes("Not saved yet."));
+
+  settingsButton(root, "Clear").onclick();
+  assert.equal(control(root, "settings-date"), date);
+  assert.equal(date.value, "");
+  assert.equal(settingsButton(root, "Clear").disabled, true);
 });

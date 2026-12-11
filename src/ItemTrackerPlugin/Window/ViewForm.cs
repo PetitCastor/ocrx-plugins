@@ -8,9 +8,10 @@ using Microsoft.Win32;
 namespace ItemTrackerPlugin.Window;
 
 /// <summary>
-/// The Item Tracker window: the read-only page of <c>view/</c> in a WebView2, fed by
-/// <see cref="Post"/>. The page is served from a virtual host mapped to the folder beside the exe,
-/// because ES modules do not load from <c>file://</c>; anything that would leave that host is refused.
+/// The Item Tracker window: the page of <c>view/</c> in a WebView2, fed by <see cref="Post"/>. The page
+/// is served from a virtual host mapped to the folder beside the exe, because ES modules do not load
+/// from <c>file://</c>; anything that would leave that host is refused. What the page posts back from
+/// its Settings tab is raised as <see cref="MessageReceived"/>, from that origin only.
 /// Closing it by hand hides it (<see cref="HiddenByUser"/>); only <see cref="CloseForGood"/> ends it.
 /// <para>
 /// The page picks its colours from <c>prefers-color-scheme</c>, which WebView2 answers from the
@@ -35,7 +36,7 @@ internal sealed class ViewForm : Form
     private bool _started;
     private bool _pageReady;
     private bool _closing;
-    private string? _latest;
+    private readonly Dictionary<string, string> _latest = [];
     private WindowTheme _theme;
 
     /// <summary>The page's own background colours (<c>--bg</c> in view.css), so loading shows no flash.</summary>
@@ -146,17 +147,29 @@ internal sealed class ViewForm : Form
         }
     }
 
-    /// <summary>Keeps the latest message and sends it now if the page is up, or once it is.</summary>
-    public void Post(string message)
+    /// <summary>Raised on the window's thread with each message the page posted, as JSON.</summary>
+    public event Action<string>? MessageReceived;
+
+    /// <summary>
+    /// Keeps the latest message of its <paramref name="kind"/> and sends it now if the page is up, or
+    /// once it is: a reloaded page gets the latest of each kind.
+    /// </summary>
+    public void Post(string kind, string message)
     {
-        _latest = message;
+        _latest[kind] = message;
+        Send(message);
+    }
+
+    /// <summary>Sends a message now if the page is up, and drops it otherwise; nothing is kept.</summary>
+    public void Send(string message)
+    {
         if (!_pageReady) return;
 
         try
         {
             _web.CoreWebView2.PostWebMessageAsJson(message);
         }
-        catch (Exception ex) when (ex is InvalidOperationException or COMException)
+        catch (Exception ex) when (ex is InvalidOperationException or COMException or ObjectDisposedException)
         {
             // The page's process went away; the message is kept for the reload on the next open.
             _pageReady = false;
@@ -229,6 +242,13 @@ internal sealed class ViewForm : Form
             if (!e.Uri.StartsWith(Origin, StringComparison.OrdinalIgnoreCase)) e.Cancel = true;
         };
         core.NewWindowRequested += (_, e) => e.Handled = true;
+        core.WebMessageReceived += (_, e) =>
+        {
+            // Only the page this window loaded speaks for the user; navigation never leaves it, but the
+            // check costs nothing.
+            if (!e.Source.StartsWith(Origin, StringComparison.OrdinalIgnoreCase)) return;
+            MessageReceived?.Invoke(e.WebMessageAsJson);
+        };
         core.ProcessFailed += (_, e) =>
         {
             _pageReady = false;
@@ -243,7 +263,7 @@ internal sealed class ViewForm : Form
                 return;
             }
 
-            if (_latest is { } message) core.PostWebMessageAsJson(message);
+            foreach (var message in _latest.Values) core.PostWebMessageAsJson(message);
         };
         core.Navigate(Origin + "index.html");
     }
