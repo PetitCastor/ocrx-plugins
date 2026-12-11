@@ -955,3 +955,46 @@ test("a log pass does not redraw the Settings tab under an open picker", () => {
 
   assert.equal(control(root, "settings-date"), before);
 });
+
+test("a second click on Save and rebuild before the plugin answers sends nothing more", () => {
+  const { root, view, sent } = openSettings();
+  const date = control(root, "settings-date");
+  date.value = "2026-11-20";
+  date.onchange();
+
+  settingsButton(root, "Save and rebuild").onclick();
+  assert.equal(settingsButton(root, "Save and rebuild").disabled, true, "grey at once, not when the rebuild starts");
+  settingsButton(root, "Save and rebuild").onclick();
+  assert.equal(sent.filter((m) => m.command === "saveLogSource").length, 1);
+
+  view.receive(settingsMessage({ inceptionDate: "2026-11-20", logsNote: { text: "Saved.", error: false }, savedRequest: sent.at(-1).request }));
+  assert.ok(!pageText(root).includes("Not saved yet."), "the answer lets go of the draft");
+
+  control(root, "settings-date").value = "2026-11-21";
+  control(root, "settings-date").onchange();
+  settingsButton(root, "Save and rebuild").onclick();
+  assert.equal(sent.filter((m) => m.command === "saveLogSource").length, 2, "the next edit can be saved");
+});
+
+test("editing the log source keeps its fields in place, so a date typed digit by digit is not cut short", () => {
+  const { root } = openSettings();
+  const date = control(root, "settings-date");
+  const dir = control(root, "settings-logdir");
+
+  date.value = "2026-11-20";
+  date.onchange();
+  dir.value = "D:\\SC\\LIVE";
+  dir.oninput();
+  date.value = "2026-11-21";
+  date.onchange();
+
+  assert.equal(control(root, "settings-date"), date);
+  assert.equal(control(root, "settings-logdir"), dir);
+  assert.equal(settingsButton(root, "Save and rebuild").disabled, false);
+  assert.ok(pageText(root).includes("Not saved yet."));
+
+  settingsButton(root, "Clear").onclick();
+  assert.equal(control(root, "settings-date"), date);
+  assert.equal(date.value, "");
+  assert.equal(settingsButton(root, "Clear").disabled, true);
+});

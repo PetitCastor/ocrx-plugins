@@ -453,7 +453,6 @@ public sealed class ItemTracker : IOcrxPlugin, IAsyncDisposable
             return;
         }
 
-        ForgetClasses();
         var logDir = logDirEdit is null ? options.LogDir
             : string.IsNullOrWhiteSpace(logDirEdit.Value) ? LogFileLocator.DefaultLogDir
             : logDirEdit.Value.Trim();
@@ -476,6 +475,12 @@ public sealed class ItemTracker : IOcrxPlugin, IAsyncDisposable
         catch (DirectoryNotFoundException ex)
         {
             services.Log($"ItemTrackerPlugin: {ex.Message}");
+        }
+        finally
+        {
+            // After the source changed, not before: a read in between would rebuild the names from the
+            // old folder and keep them, as the generation had not moved yet. The window's save does the same.
+            ForgetClasses();
         }
 
         await services.PublishSettingsAsync(BuildSpec(options), ct);

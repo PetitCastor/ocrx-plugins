@@ -3,7 +3,7 @@
 // thing the page sends back is a request from its Settings tab (settings.js).
 
 import { SETTINGS_TAB, renderView } from "./render.js";
-import { COMMAND_MESSAGE } from "./settings.js";
+import { COMMAND_MESSAGE, refreshLogSource } from "./settings.js";
 
 // The window wraps the document as { type: "ocrx:view-data", data }. A bare document is taken as it
 // comes, which is what a plain test harness posts.
@@ -55,12 +55,16 @@ export function createView(root, doc, memory, send) {
   let lastRequest = Math.floor(Math.random() * 1_000_000_000);
 
   const ask = (command, fields = {}) => send?.({ type: COMMAND_MESSAGE, command, ...fields });
-  const edit = (field, value) => { draft[field] = value; draft.edited[field] = true; drawKeepingFocus(); };
+  const shownDraft = () => ({ logDir: draft.logDir, inceptionDate: draft.inceptionDate, dirty: isDirty(), saving: saving !== null });
+  // An edit changes the draft and the controls that follow it, in place: see refreshLogSource.
+  const edit = (field, value) => {
+    draft[field] = value;
+    draft.edited[field] = true;
+    refreshLogSource(root, settings, shownDraft());
+  };
 
   const remember = () => memory?.save({ place: ui.place, ...(ui.resetSeen ? { resetSeen: ui.resetSeen } : {}) });
-  const draw = () => renderView(root, {
-    doc, data, settings, draft: { logDir: draft.logDir, inceptionDate: draft.inceptionDate, dirty: isDirty() }, ui, on,
-  });
+  const draw = () => renderView(root, { doc, data, settings, draft: shownDraft(), ui, on });
   const on = {
     tab: (tab) => { ui.tab = tab; ui.selected = null; draw(); },
     // Typing rebuilds the list but not the search box, or the caret would jump out from under the user.
@@ -71,18 +75,17 @@ export function createView(root, doc, memory, send) {
     bought: (only) => { ui.bought = only; drawKeepingFocus(); },
     dismissReset: (at) => { ui.resetSeen = at; remember(); draw(); },
     settings: {
-      // Typing changes no other control, so it redraws nothing until the Save button needs to wake.
-      logDir: (value) => {
-        const was = isDirty();
-        draft.logDir = value;
-        draft.edited.logDir = true;
-        if (!was) drawKeepingFocus();
-      },
+      logDir: (value) => edit("logDir", value),
       inceptionDate: (value) => edit("inceptionDate", value),
       browse: () => ask("browseLogDir", { logDir: draft.logDir }),
+      // One save at a time: a second click before the plugin answers the first would be refused as a
+      // rebuild already running, and its answer would take the place of the first one's, so the draft
+      // would never be let go. The button goes grey at once rather than when "Rebuilding" arrives.
       save: () => {
+        if (saving) return;
         saving = { request: ++lastRequest, logDir: draft.logDir, inceptionDate: draft.inceptionDate };
         ask("saveLogSource", saving);
+        refreshLogSource(root, settings, shownDraft());
       },
       rescan: () => ask("rescanLogs"),
       refreshWiki: () => ask("refreshWiki"),

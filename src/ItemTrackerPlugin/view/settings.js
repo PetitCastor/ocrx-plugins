@@ -12,7 +12,8 @@ export const COMMAND_MESSAGE = "ocrx:command";
 /**
  * @param {Document} doc
  * @param {object|null} settings what the plugin says is in effect, or null before it has said
- * @param {{logDir: string, inceptionDate: string, dirty: boolean}} draft the log source being edited
+ * @param {{logDir: string, inceptionDate: string, dirty: boolean, saving: boolean}} draft the log source being
+ *   edited, and whether a save of it is waiting for the plugin's answer
  * @param {object} on the tab's handlers, from main.js
  */
 export function renderSettings(doc, settings, draft, on) {
@@ -24,6 +25,34 @@ export function renderSettings(doc, settings, draft, on) {
 
   pane.append(logsPanel(doc, settings, draft, on), namesPanel(doc, settings, on), windowPanel(doc, settings, on));
   return pane;
+}
+
+// The log source's controls whose state follows the draft. An edit updates them in place instead of
+// redrawing the tab, which would replace the date field under someone typing a year into it and send
+// the caret back to its first segment.
+const busyWith = (settings, draft) => settings.rebuilding || settings.rescanning || draft.saving;
+const saveState = (settings, draft) =>
+  settings.rebuilding || draft.saving ? "Rebuilding the ledger from the logs…" : draft.dirty ? "Not saved yet." : "";
+
+/**
+ * Brings the log source's controls in line with `draft` without rebuilding them.
+ * @param {Element} root the view, Settings tab drawn or not
+ * @param {object|null} settings
+ * @param {{logDir: string, inceptionDate: string, dirty: boolean, saving: boolean}} draft
+ */
+export function refreshLogSource(root, settings, draft) {
+  if (!settings) return;
+  const find = (className) => root.querySelector?.(`.${className}`) ?? null;
+  const dir = find("settings-logdir");
+  if (dir && dir.value !== draft.logDir) dir.value = draft.logDir;
+  const date = find("settings-date");
+  if (date && date.value !== draft.inceptionDate) date.value = draft.inceptionDate;
+  const clear = find("settings-clear");
+  if (clear) clear.disabled = draft.inceptionDate === "";
+  const save = find("settings-save");
+  if (save) save.disabled = !draft.dirty || busyWith(settings, draft);
+  const state = find("settings-state");
+  if (state) state.textContent = saveState(settings, draft);
 }
 
 function panel(doc, title, lead) {
@@ -89,9 +118,10 @@ function logsPanel(doc, settings, draft, on) {
 
   const busy = settings.rebuilding || settings.rescanning;
   const saveRow = el(doc, "div", "field-row");
-  saveRow.append(button(doc, "action action-primary settings-save", "Save and rebuild", () => on.save(), !draft.dirty || busy));
-  const state = settings.rebuilding ? "Rebuilding the ledger from the logs…" : draft.dirty ? "Not saved yet." : "";
-  if (state) saveRow.append(el(doc, "span", "hint", state));
+  saveRow.append(
+    button(doc, "action action-primary settings-save", "Save and rebuild", () => on.save(), !draft.dirty || busyWith(settings, draft)),
+    el(doc, "span", "hint settings-state", saveState(settings, draft)),
+  );
   box.append(saveRow);
 
   const rescanRow = el(doc, "div", "field-row");

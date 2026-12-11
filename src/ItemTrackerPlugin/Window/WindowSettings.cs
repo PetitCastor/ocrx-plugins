@@ -170,6 +170,8 @@ internal sealed class WindowSettings : IAsyncDisposable
         }
     }
 
+    // Whatever stops a save, the page hears back what is in effect, so its checkbox and theme list never
+    // show a value that was not kept.
     private void SetOpenAtStartup(bool open)
     {
         try
@@ -177,12 +179,14 @@ internal sealed class WindowSettings : IAsyncDisposable
             _options.SaveOpenAtStartup(open, _settingsPath);
             _backend.SettingsChanged();
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex)
         {
             _log($"ItemTrackerPlugin: could not save open at startup: {ex.Message}");
         }
-
-        Publish();
+        finally
+        {
+            Publish();
+        }
     }
 
     private void SetTheme(string? value)
@@ -196,18 +200,24 @@ internal sealed class WindowSettings : IAsyncDisposable
 
         try
         {
-            _options.SaveTheme(theme, _settingsPath);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            // Not saved, but the window still takes it for this run.
-            _options.Theme = theme;
-            _log($"ItemTrackerPlugin: could not save the window theme: {ex.Message}");
-        }
+            try
+            {
+                _options.SaveTheme(theme, _settingsPath);
+            }
+            catch (Exception ex)
+            {
+                // Not saved, but the window still takes it for this run.
+                _options.Theme = theme;
+                _log($"ItemTrackerPlugin: could not save the window theme: {ex.Message}");
+            }
 
-        _backend.ApplyTheme(theme);
-        _backend.SettingsChanged();
-        Publish();
+            _backend.ApplyTheme(theme);
+            _backend.SettingsChanged();
+        }
+        finally
+        {
+            Publish();
+        }
     }
 
     private async Task RefreshWikiAsync(CancellationToken ct)

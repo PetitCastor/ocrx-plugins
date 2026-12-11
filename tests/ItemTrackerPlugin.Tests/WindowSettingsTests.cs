@@ -37,9 +37,9 @@ public sealed class WindowSettingsTests : IDisposable
 
     private TrackerOptions Options { get; } = new() { LogDir = @"E:\SC\LIVE" };
 
-    private WindowSettings Create() => new(
+    private WindowSettings Create(string? settingsPath = null) => new(
         Options,
-        SettingsPath,
+        settingsPath ?? SettingsPath,
         new WindowSettingsBackend
         {
             ApplyLogSource = (dir, date, ct) => _apply(dir, date, ct),
@@ -285,6 +285,36 @@ public sealed class WindowSettingsTests : IDisposable
         Assert.False(TrackerOptions.Load(SettingsPath).OpenAtStartup);
         Assert.False(Last["openAtStartup"]!.GetValue<bool>());
         Assert.Equal(1, _settingsChanged);
+    }
+
+    // A null character makes the save throw ArgumentException, which is neither of the IO failures the
+    // handlers used to expect: the page must still hear back what is in effect.
+    private string UnwritableSettingsPath => Path.Combine(_dir, "bad\0settings.json");
+
+    [Fact]
+    public async Task Open_at_startup_that_cannot_be_saved_in_any_way_still_tells_the_page()
+    {
+        await using var settings = Create(UnwritableSettingsPath);
+        var before = _posted.Count;
+
+        await settings.Accept(new ViewCommand(ViewCommandKind.SetOpenAtStartup, Open: false));
+
+        Assert.True(_posted.Count > before, "the page is told what is in effect");
+        Assert.True(Last["openAtStartup"]!.GetValue<bool>(), "the value kept, not the one asked for");
+        Assert.Contains(_logged, m => m.Contains("could not save open at startup", StringComparison.Ordinal));
+        Assert.Equal(0, _settingsChanged);
+    }
+
+    [Fact]
+    public async Task A_theme_that_cannot_be_saved_in_any_way_is_still_applied_for_this_run()
+    {
+        await using var settings = Create(UnwritableSettingsPath);
+
+        await settings.Accept(new ViewCommand(ViewCommandKind.SetTheme, Theme: "dark"));
+
+        Assert.Equal([WindowTheme.Dark], _themes);
+        Assert.Equal("dark", Last["theme"]!.GetValue<string>());
+        Assert.Contains(_logged, m => m.Contains("could not save the window theme", StringComparison.Ordinal));
     }
 
     [Fact]
