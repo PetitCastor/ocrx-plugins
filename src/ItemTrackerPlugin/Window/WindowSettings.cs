@@ -114,7 +114,8 @@ internal sealed class WindowSettings : IAsyncDisposable
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            // The plugin is stopping; nothing is left to tell.
+            // The plugin is stopping: there is no page left to answer, only the log.
+            _log($"ItemTrackerPlugin: a settings action from the window ({command.Kind}) stopped with the plugin.");
         }
         catch (Exception ex)
         {

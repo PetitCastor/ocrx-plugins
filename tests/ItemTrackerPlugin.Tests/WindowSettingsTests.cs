@@ -322,9 +322,10 @@ public sealed class WindowSettingsTests : IDisposable
         {
             Directory.Delete(_dir, recursive: true);
         }
-        catch (IOException)
+        catch (IOException ex)
         {
-            // A leftover under the temp folder is harmless.
+            // A leftover under the temp folder is harmless; say so rather than fail the run.
+            Console.Error.WriteLine($"WindowSettingsTests: left {_dir} behind: {ex.Message}");
         }
     }
 }
