@@ -31,20 +31,21 @@ jobs:
         shell: pwsh
         run: ./scripts/Test-PluginCatalog.ps1
 
-      # Regression guard for the "latest" downloadUrl bug, stable channel ONLY: the engine
-      # resolves "is there an update?" by HEAD-probing downloadUrl and reading the release tag
-      # off the redirect. A version-pinned URL (/releases/download/vX.Y.Z/...) redirects to
-      # itself, so the engine's update check always short-circuits to that one tag and never
-      # detects a newer release. Every plugins.json entry must use the version-less
-      # .../releases/latest/download/... form so the redirect always resolves to the current
-      # release. This must never touch plugins.preview.json: Test-PluginCatalog.ps1 intentionally
-      # requires preview entries to PIN an exact release tag (there is no "latest" alias for a
-      # preview build), so a version-less rule there would fight that check.
+      # Stable channel only. Each plugin has its own version line, and GitHub's repo-wide
+      # releases/latest can serve only one of them, so every plugins.json entry pins its own
+      # plugin's current stable release: .../releases/download/<tag>/<clientName>-win-x64.zip. The
+      # engine reads the tag straight out of that URL and offers an update whenever it differs from
+      # the installed one, so the catalog is where a release reaches users (see RELEASING.md).
+      # Checked here: the shape, that the asset is the entry's own plugin, that the tag is a stable
+      # tag of that plugin, and that the tag already exists — a catalog pointing at a release that
+      # has not been built would hand every user a 404. plugins.preview.json is Test-PluginCatalog's
+      # business: preview entries pin a preview tag.
       - name: Catalog download URL format gate
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $pattern = '^https://github\.com/PetitCastor/ocrx-plugins/releases/latest/download/[A-Za-z0-9]+-win-x64\.zip$'
+          . ./scripts/ReleaseDescriptor.Validate.ps1
+          $pattern = '^https://github\.com/PetitCastor/ocrx-plugins/releases/download/(?<tag>[^/]+)/(?<asset>[A-Za-z0-9]+)-win-x64\.zip\z'
           $failures = [System.Collections.Generic.List[string]]::new()
 
           foreach ($path in @('plugins.json')) {
@@ -53,18 +54,30 @@ jobs:
               $entries = if ($null -eq $parsed) { @() } else { @($parsed) }
 
               foreach ($entry in $entries) {
-                  if ($entry.downloadUrl -notmatch $pattern) {
-                      $failures.Add("${path}: entry '$($entry.id)' has a non-'latest' downloadUrl: $($entry.downloadUrl)")
+                  if ($entry.downloadUrl -cnotmatch $pattern) {
+                      $failures.Add("${path}: entry '$($entry.id)' must pin a release, as .../releases/download/<tag>/<clientName>-win-x64.zip: $($entry.downloadUrl)")
+                      continue
+                  }
+                  $tag = $Matches['tag']
+                  $asset = $Matches['asset']
+                  if ($asset -cne $entry.clientName) {
+                      $failures.Add("${path}: entry '$($entry.id)' downloads $asset, not its own plugin $($entry.clientName).")
+                  }
+                  elseif (-not (Test-StableTagOfPlugin -Tag $tag -Plugin $asset)) {
+                      $failures.Add("${path}: entry '$($entry.id)' pins $tag, which is not a stable tag of $asset.")
+                  }
+                  elseif (-not (git tag --list $tag)) {
+                      $failures.Add("${path}: entry '$($entry.id)' pins $tag, which has not been released yet. Merge the release PR first, then the catalog PR.")
                   }
               }
           }
 
           if ($failures.Count -gt 0) {
               $failures | ForEach-Object { Write-Host "::error::$_" }
-              throw "$($failures.Count) catalog entry/entries use a version-pinned downloadUrl instead of the version-less /releases/latest/download/ form."
+              throw "$($failures.Count) plugins.json entry/entries do not pin a released stable tag of their own plugin."
           }
 
-          Write-Host "All catalog downloadUrl entries use the version-less latest form."
+          Write-Host "Every plugins.json entry pins a released stable tag of its own plugin."
 
       - name: Release-descriptor validation checks
         shell: pwsh
@@ -88,26 +101,30 @@ jobs:
           $touched = @(git diff --no-renames --diff-filter=AM --name-only "$env:BASE_REF...HEAD" -- '.github/release-manifests/*.json')
           if ($LASTEXITCODE -ne 0) { throw "git diff against $env:BASE_REF failed." }
 
-          # The version rules (strictly above the last stable release, bump large enough for `changes`)
-          # need that release. Ask GitHub rather than `git tag`: it is the list users download from, and
-          # --exclude-pre-releases keeps previews out of it. Looked up once, on the first descriptor
-          # that has not shipped, so a PR that only touches shipped history never calls the API.
+          # The version rules (strictly above the plugin's last stable release, bump large enough for
+          # `changes`) need that release. Each plugin has its own version line, so it is the last stable
+          # release of the plugin the descriptor selects, not of the repository. Ask GitHub rather than
+          # `git tag`: it is the list users download from, and --exclude-pre-releases keeps previews out
+          # of it. Listed once, on the first descriptor that has not shipped, so a PR that only touches
+          # shipped history never calls the API.
           . ./scripts/ReleaseDescriptor.Validate.ps1
-          $latestStable = $null
-          $lookedUp = $false
+          $releases = $null
           foreach ($path in ($touched | Where-Object { $_ })) {
             $tag = [System.IO.Path]::GetFileNameWithoutExtension($path)
             if (git tag --list $tag) {
               Write-Host "Skipping ${path}: $tag has already shipped."
               continue
             }
-            if (-not $lookedUp) {
-              $releases = gh release list --exclude-pre-releases --limit 100 --json tagName --jq '.[].tagName'
+            if ($null -eq $releases) {
+              $releases = @(gh release list --exclude-pre-releases --limit 1000 --json tagName --jq '.[].tagName')
               if ($LASTEXITCODE -ne 0) { throw 'gh release list failed.' }
-              $latestStable = Get-LatestStableTag -Tags @($releases)
-              $lookedUp = $true
-              Write-Host "Latest stable release: $latestStable"
             }
+            # An unreadable descriptor or an unknown plugin yields no line here; Test-ReleaseDescriptor
+            # then reports the real problem.
+            $plugin = ''
+            try { $plugin = [string]@((Get-Content -LiteralPath $path -Raw | ConvertFrom-Json).plugins)[0] } catch { $plugin = '' }
+            $latestStable = Get-LatestStableTag -Tags $releases -Plugin $plugin
+            Write-Host "Latest stable release of ${plugin}: $latestStable"
             ./scripts/Test-ReleaseDescriptor.ps1 -Tag $tag -LatestStableTag $latestStable
             ./scripts/Build-Changelog.ps1 -Descriptor $path -OutDir "changelog-check" | Out-Null
             Write-Host "Validated $path"

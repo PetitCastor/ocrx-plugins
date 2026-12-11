@@ -2,9 +2,10 @@ param(
     [Parameter(Mandatory)]
     [string]$Tag,
 
-    # The latest stable release's tag. When given, a stable descriptor is also checked against it (tag
-    # strictly greater, bump large enough for `changes`). CI passes it; the release workflow, which
-    # runs after the tag is chosen, does not.
+    # The latest stable release of the plugin the descriptor selects (Get-LatestStableTag -Plugin), not
+    # of the repository. When given, a stable descriptor is also checked against it (tag strictly
+    # greater, bump large enough for `changes`). CI passes it; the release workflow, which runs after
+    # the tag is chosen, does not.
     [string]$LatestStableTag
 )
 

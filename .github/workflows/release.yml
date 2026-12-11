@@ -229,20 +229,22 @@ jobs:
 
       # The cumulative CHANGELOG.md the engine's plugin manager reads off a release to show what an
       # update changes (ocrx-engine PluginChangelogSource reads releases/download/<tag>/CHANGELOG.md).
-      # Built from the descriptor's `changes` (scripts/Build-Changelog.ps1) on top of the previous stable
-      # release's asset, so one file carries every version and a user skipping releases sees all of them.
-      # A preview gets only its own section: previews are pinned, with no "latest" lineage.
+      # Built from the descriptor's `changes` (scripts/Build-Changelog.ps1) on top of the same plugin's
+      # previous stable release's asset, so one file carries every version of that plugin and a user
+      # skipping releases sees all of them. Each plugin has its own version line, so another plugin's
+      # history never enters it. A preview gets only its own section.
       #
       # Here, in the release job, immediately before the release is created, and not in the build job:
       # runs are grouped per commit, so two release PRs merged back to back build in parallel, and a base
       # read minutes before the build finished would let the second release be built on the same base as
       # the first and drop the first one's section for good. This narrows that window to seconds.
       #
-      # "Previous" is the newest stable release that carries a CHANGELOG.md, walking back from GitHub's
-      # latest (which excludes prereleases and does not yet include this release). One that lacks the
-      # asset (a failed upload) is skipped rather than resetting the whole history. When no release has
-      # one (every release before this step existed), the history starts here. A failure to read the
-      # release list throws rather than publish a changelog that silently forgets earlier versions.
+      # "Previous" is the newest stable release of the same plugin (Test-StableTagOfPlugin, the legacy
+      # plain tags counting as SignaturePlugin's) that carries a CHANGELOG.md, walking back from the most
+      # recent (the list excludes prereleases and does not yet include this release). One that lacks the
+      # asset (a failed upload) is skipped rather than resetting the whole history. When none has one
+      # (a plugin's first stable release), the history starts here. A failure to read the release list
+      # throws rather than publish a changelog that silently forgets earlier versions.
       - name: Build changelog
         shell: pwsh
         env:
@@ -250,14 +252,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          . ./source/scripts/ReleaseDescriptor.Validate.ps1
           $descriptor = "source/.github/release-manifests/$env:TAG.json"
           $manifest = Get-Content $descriptor -Raw | ConvertFrom-Json
+          $plugin = [string]@($manifest.plugins)[0]
           $buildArgs = @{ Descriptor = $descriptor; OutDir = 'changelog' }
 
           if ($manifest.channel -eq 'stable') {
-            $list = gh release list --repo $env:GH_REPO --exclude-pre-releases --limit 20 --json tagName
+            $list = gh release list --repo $env:GH_REPO --exclude-pre-releases --limit 1000 --json tagName
             if ($LASTEXITCODE -ne 0) { throw 'Could not list the previous releases.' }
-            foreach ($previous in @($list | ConvertFrom-Json)) {
+            $ofPlugin = @(@($list | ConvertFrom-Json) | Where-Object { Test-StableTagOfPlugin -Tag $_.tagName -Plugin $plugin })
+            foreach ($previous in $ofPlugin) {
               $assets = gh release view $previous.tagName --repo $env:GH_REPO --json assets --jq '.assets[].name'
               if ($LASTEXITCODE -ne 0) { throw "Could not read release $($previous.tagName)." }
               if (@($assets) -contains 'CHANGELOG.md') {
@@ -297,7 +302,10 @@ jobs:
           $assets.Add((Resolve-Path -LiteralPath $changelog).Path)
           # The title is the bare version; the tag keeps its "v", because installed engines only accept
           # v-prefixed plugin tags when they look up a release's CHANGELOG.md.
-          $arguments = @('release', 'create', $env:TAG, '-R', $env:GH_REPO, '--target', $env:GITHUB_SHA, '--title', $env:TAG.TrimStart('v'), '--notes-file', 'release-payload/release-notes.md')
+          # --latest=false: GitHub's "latest" is one release for the whole repository, so it cannot
+          # stand for several plugins with their own version lines. No release claims it; each
+          # plugins.json entry pins its own plugin's release instead (see RELEASING.md).
+          $arguments = @('release', 'create', $env:TAG, '-R', $env:GH_REPO, '--target', $env:GITHUB_SHA, '--title', $env:TAG.TrimStart('v'), '--notes-file', 'release-payload/release-notes.md', '--latest=false')
           if ($env:PRERELEASE -eq 'true') { $arguments += '--prerelease' }
           $arguments += $assets
           & gh @arguments
