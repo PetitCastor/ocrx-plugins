@@ -1,0 +1,14 @@
+{
+  "tag": "v1.1.0-itemtracker",
+  "channel": "stable",
+  "plugins": [
+    "ItemTrackerPlugin"
+  ],
+  "notes": "Item Tracker 1.1.0: a Settings tab in its own window. Works with OCRX engine v2.1.1 or later. Needs the Microsoft Edge WebView2 Runtime, which Windows 10 and 11 include. Built on Ocrx.Sdk 2.10.0.",
+  "changes": [
+    "Added: The Item Tracker window has a Settings tab: the game log folder with a folder picker, the inception date, Save and rebuild, Rescan logs now, the theme and opening at startup.",
+    "Added: Refresh from wiki, in the Settings tab, downloads item and place names again after a patch adds new ones.",
+    "Added: Set to last patch reset, beside the inception date, brings the date back to your newest character reset when a date set too late hides your logs.",
+    "Changed: The Wipe date setting is now called Inception date, in the OCRX Settings panel as in the window."
+  ]
+}
