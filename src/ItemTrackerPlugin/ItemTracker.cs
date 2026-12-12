@@ -54,6 +54,10 @@ public sealed class ItemTracker : IOcrxPlugin, IAsyncDisposable
     private TrackerWindow? _window;
     private ViewFeed? _feed;
     private WindowSettings? _settings;
+
+    /// <summary>Keeps what it read from rotated logs, so the Settings tab's search for the last reset
+    /// rereads only the live log.</summary>
+    private readonly CharacterResetFinder _resetFinder = new();
     private bool _windowDecided;
     private (DateTimeOffset Built, string? Id, StationStatus? Value)? _stationCache;
     private string? _openedId;
@@ -349,6 +353,7 @@ public sealed class ItemTracker : IOcrxPlugin, IAsyncDisposable
         _settings = settings;
         window.CommandReceived += command => settings.Accept(command);
         settings.Publish();
+        _ = settings.FindLastReset();
 
         if (start == WindowStart.Open) window.Show();
     }
@@ -371,6 +376,7 @@ public sealed class ItemTracker : IOcrxPlugin, IAsyncDisposable
         SettingsChanged = () => Interlocked.Exchange(ref _republishSettings, 1),
         // The game's item names are read from the log folder's install; the next read reloads them.
         LogSourceChanged = ForgetClasses,
+        FindLastReset = _resetFinder.Latest,
     };
 
     /// <summary>The page ships beside the exe; WebView2 keeps its profile in the tracker's data root.</summary>
@@ -396,8 +402,10 @@ public sealed class ItemTracker : IOcrxPlugin, IAsyncDisposable
         }
         finally
         {
-            // The window's Settings tab shows the same values: whatever the panel changed, it changed there.
+            // The window's Settings tab shows the same values: whatever the panel changed, it changed there,
+            // the log folder included, whose last reset is looked for again.
             _settings?.Publish();
+            _ = _settings?.FindLastReset();
         }
     }
 

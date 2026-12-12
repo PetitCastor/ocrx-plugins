@@ -42,6 +42,12 @@ internal static class SettingsMessage
             ["logsNote"] = Note(activity.LogsNote),
             ["namesNote"] = Note(activity.NamesNote),
             ["savedRequest"] = activity.SavedRequest,
+            // The wipe date the reset calls for, as the date field takes it: what "Set to last patch reset" puts there.
+            ["lastReset"] = activity.LastReset is { } reset
+                ? TrackerOptions.WipeDateFor(reset).ToString(DateFormat, CultureInfo.InvariantCulture)
+                : null,
+            ["findingReset"] = activity.FindingReset,
+            ["resetSearchFailed"] = activity.ResetSearchFailed,
         };
         return new JsonObject { ["type"] = Type, ["data"] = data }.ToJsonString();
     }

@@ -28,4 +28,8 @@ internal sealed class WindowSettingsBackend
 
     /// <summary>The log folder may have changed: anything read from the old one is stale.</summary>
     public required Action LogSourceChanged { get; init; }
+
+    /// <summary>When the newest character reset in a log folder happened, whatever the wipe date; null for none.
+    /// Reads files, so it is called off the window's thread.</summary>
+    public required Func<string, CancellationToken, DateTimeOffset?> FindLastReset { get; init; }
 }

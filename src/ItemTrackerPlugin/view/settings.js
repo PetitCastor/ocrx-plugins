@@ -33,6 +33,14 @@ export function renderSettings(doc, settings, draft, on) {
 const busyWith = (settings, draft) => settings.rebuilding || settings.rescanning || draft.saving;
 const saveState = (settings, draft) =>
   settings.rebuilding || draft.saving ? "Rebuilding the ledger from the logs…" : draft.dirty ? "Not saved yet." : "";
+// The newest patch reset in the logs, as the date field takes it, or null. A search for it runs when the
+// window opens and again after a save, a rescan or a panel edit; the date already known for the same folder
+// stays on the button meanwhile.
+const lastResetLabel = (settings) =>
+  settings.lastReset ? `Set to last patch reset (${settings.lastReset})`
+    : settings.findingReset ? "Looking for the last patch reset…"
+      : settings.resetSearchFailed ? "Could not read the logs for a patch reset" : "No patch reset in the logs";
+const lastResetUnusable = (settings, draft) => !settings.lastReset || draft.inceptionDate === settings.lastReset;
 
 /**
  * Brings the log source's controls in line with `draft` without rebuilding them.
@@ -49,6 +57,8 @@ export function refreshLogSource(root, settings, draft) {
   if (date && date.value !== draft.inceptionDate) date.value = draft.inceptionDate;
   const clear = find("settings-clear");
   if (clear) clear.disabled = draft.inceptionDate === "";
+  const lastReset = find("settings-last-reset");
+  if (lastReset) lastReset.disabled = lastResetUnusable(settings, draft);
   const save = find("settings-save");
   if (save) save.disabled = !draft.dirty || busyWith(settings, draft);
   const state = find("settings-state");
@@ -108,12 +118,17 @@ function logsPanel(doc, settings, draft, on) {
   date.value = draft.inceptionDate;
   date.onchange = () => on.inceptionDate(date.value);
   const dateRow = el(doc, "div", "field-row");
-  dateRow.append(date, button(doc, "action settings-clear", "Clear", () => on.inceptionDate(""), draft.inceptionDate === ""));
+  dateRow.append(
+    date,
+    button(doc, "action settings-clear", "Clear", () => on.inceptionDate(""), draft.inceptionDate === ""),
+    button(doc, "action settings-last-reset", lastResetLabel(settings), () => on.inceptionDate(settings.lastReset),
+      lastResetUnusable(settings, draft)),
+  );
   box.append(
     field(doc, "settings-date", "Inception date"),
     dateRow,
     el(doc, "p", "hint",
-      "Everything logged before this day is ignored, such as what came before the last wipe. Blank reads the whole history. A character reset moves it to the day of the reset."),
+      "Everything logged before this day is ignored, such as what came before the last wipe. Blank reads the whole history. A character reset moves it to the day of the reset, but only forward: a day set past the reset hides it, and \"Set to last patch reset\" brings the date back to it."),
   );
 
   const busy = settings.rebuilding || settings.rescanning;

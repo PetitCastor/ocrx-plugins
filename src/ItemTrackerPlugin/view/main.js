@@ -15,7 +15,7 @@ const FOLDER_PICKED_MESSAGE = "ocrx:folder-picked";
 // The classes of the controls that get the focus back after a redraw; the first two keep their caret.
 const KEEP_FOCUS = [
   "search", "settings-logdir", "picker-system", "picker-place", "settings-date", "settings-theme", "settings-open",
-  "settings-browse", "settings-clear", "settings-save", "settings-rescan", "settings-refresh",
+  "settings-browse", "settings-clear", "settings-last-reset", "settings-save", "settings-rescan", "settings-refresh",
 ];
 const KEEP_CARET = ["search", "settings-logdir"];
 // What "Save and rebuild" sends, each edited and followed on its own.

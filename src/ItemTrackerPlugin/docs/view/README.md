@@ -110,7 +110,8 @@ services belong to the host loop).
 
 - **Logs**: the game log folder (text, with "Browse…", a folder picker the window opens itself; blank
   finds it) and the **inception date** (a date picker, with "Clear" to read the whole history; a
-  character reset moves it to the day of the reset). Both wait for **Save and rebuild**, which wipes the
+  character reset moves it to the day of the reset, forward only, and **Set to last patch reset** puts
+  back the day of the newest reset in the logs when a date set too late hides it). Both wait for **Save and rebuild**, which wipes the
   ledger and reads the logs again; an edit stays as typed while the plugin's updates arrive, and stays
   after a refused save (a folder that does not exist) with the reason. **Rescan logs now** runs one
   ingest pass without wiping anything.
@@ -126,7 +127,12 @@ The page asks with `chrome.webview.postMessage({ "type": "ocrx:command", "comman
 while it runs, and answers with `{ "type": "ocrx:view-settings", "data": ... }` (`Window/SettingsMessage`)
 after every change and on start; the folder picker answers `{ "type": "ocrx:folder-picked", "path" }`.
 A save carries a `request` number (random start per page load) that `savedRequest` hands back however
-the save ended, so the page lets go of exactly what it sent and keeps anything typed since. A ledger
+the save ended, so the page lets go of exactly what it sent and keeps anything typed since. The last
+reset comes in the same message (`lastReset`, the wipe date it calls for, `findingReset` and
+`resetSearchFailed`): `Ingest/CharacterResetFinder` reads every log up to its first spawn, whatever the
+wipe date, and applies the resolver's rule (a creator before any spawn of a newly updated build), when
+the window opens and after each save, rescan or panel edit. It keeps what it read from rotated logs, and
+a reset found for a folder no longer in effect is dropped. A ledger
 update does not redraw the Settings tab, so an open date picker or dropdown stays open. Writes of
 `settings.json` from the panel and the tab take turns (`TrackerOptions`), so neither undoes the other.
 The window keeps the latest view document and the latest settings apart, so one never redraws the other.
