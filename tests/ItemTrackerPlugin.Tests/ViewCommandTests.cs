@@ -1,4 +1,4 @@
-using ItemTrackerPlugin.Window;
+using ItemTrackerPlugin.Page;
 
 namespace ItemTrackerPlugin.Tests;
 
@@ -10,17 +10,17 @@ public sealed class ViewCommandTests
         Assert.Equal(
             new ViewCommand(ViewCommandKind.SaveLogSource, LogDir: @"E:\SC\LIVE", InceptionDate: "2026-10-10"),
             Parse("""{"type":"ocrx:command","command":"saveLogSource","logDir":"E:\\SC\\LIVE","inceptionDate":"2026-10-10"}"""));
-        Assert.Equal(
-            new ViewCommand(ViewCommandKind.SetOpenAtStartup, Open: false),
-            Parse("""{"type":"ocrx:command","command":"setOpenAtStartup","value":false}"""));
-        Assert.Equal(
-            new ViewCommand(ViewCommandKind.SetTheme, Theme: "dark"),
-            Parse("""{"type":"ocrx:command","command":"setTheme","value":"dark"}"""));
         Assert.Equal(new ViewCommand(ViewCommandKind.RefreshWiki), Parse("""{"type":"ocrx:command","command":"refreshWiki"}"""));
         Assert.Equal(new ViewCommand(ViewCommandKind.RescanLogs), Parse("""{"type":"ocrx:command","command":"rescanLogs"}"""));
         Assert.Equal(
             new ViewCommand(ViewCommandKind.BrowseLogDir, LogDir: ""),
             Parse("""{"type":"ocrx:command","command":"browseLogDir"}"""));
+        Assert.Equal(
+            new ViewCommand(ViewCommandKind.Remember, Place: "3058615591", ResetSeen: "2026-10-25T18:30:00Z"),
+            Parse("""{"type":"ocrx:command","command":"remember","place":"3058615591","resetSeen":"2026-10-25T18:30:00Z"}"""));
+        Assert.Equal(
+            new ViewCommand(ViewCommandKind.Remember),
+            Parse("""{"type":"ocrx:command","command":"remember","place":null,"resetSeen":null}"""));
     }
 
     [Theory]
@@ -54,8 +54,14 @@ public sealed class ViewCommandTests
     [InlineData("""{"type":"ocrx:command","command":7}""")]
     [InlineData("""{"type":"ocrx:command","command":"saveLogSource","logDir":"E:\\SC"}""")]
     [InlineData("""{"type":"ocrx:command","command":"saveLogSource","logDir":3,"inceptionDate":""}""")]
-    [InlineData("""{"type":"ocrx:command","command":"setOpenAtStartup","value":"true"}""")]
-    [InlineData("""{"type":"ocrx:command","command":"setTheme"}""")]
+    // Item Tracker 1.1's window settings are gone with its window.
+    [InlineData("""{"type":"ocrx:command","command":"setOpenAtStartup","value":false}""")]
+    [InlineData("""{"type":"ocrx:command","command":"setTheme","value":"dark"}""")]
+    [InlineData("""{"type":"ocrx:command","command":"remember","place":7,"resetSeen":null}""")]
+    [InlineData("""{"type":"ocrx:command","command":"remember","place":null,"resetSeen":false}""")]
+    // A bare request must not wipe the memory: the page always sends both fields.
+    [InlineData("""{"type":"ocrx:command","command":"remember"}""")]
+    [InlineData("""{"type":"ocrx:command","command":"remember","place":"3058615591"}""")]
     public void Anything_else_is_dropped_whole(string json)
     {
         Assert.False(ViewCommand.TryParse(json, out var command));
@@ -66,6 +72,13 @@ public sealed class ViewCommandTests
     public void A_text_longer_than_any_path_is_not_a_folder()
     {
         var json = $$"""{"type":"ocrx:command","command":"saveLogSource","logDir":"{{new string('a', 40_000)}}","inceptionDate":""}""";
+        Assert.False(ViewCommand.TryParse(json, out _));
+    }
+
+    [Fact]
+    public void A_remembered_text_longer_than_an_id_or_a_time_is_dropped()
+    {
+        var json = $$"""{"type":"ocrx:command","command":"remember","place":"{{new string('1', 300)}}","resetSeen":null}""";
         Assert.False(ViewCommand.TryParse(json, out _));
     }
 

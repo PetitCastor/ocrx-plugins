@@ -2,7 +2,7 @@
 
 Two places, and the rule that decides them: actions happen in game, out of game the ledger is read-only.
 There is no browser, no web server in the plugin and no way to edit a placement by hand; a typed number
-is not an observation. The window's Settings tab changes the tracker's settings, never the ledger.
+is not an observation. The page's Settings tab changes the tracker's settings, never the ledger.
 
 ## In game: the overlay status
 
@@ -28,27 +28,36 @@ Every record the plugin emits reaches every sink, and the SDK overlay writes a r
 template's field as its raw text, so `StatusOnlySink` stands in front of it and lets only status lines
 and clears through. Without it each hover would flash its JSON on screen.
 
-## Out of game: the plugin's own window
+## Out of game: the plugin's page in the OCRX window
 
-The engine renders nothing for a plugin beyond its settings, so the plugin hosts its window itself
-(`Window/`, TASK-IT-09): a WinForms form with a WebView2 that shows `view/` from beside the executable,
-on a UI thread of its own, and a tray icon of its own (tooltip "Item Tracker"). A click on the icon, or
-its "Open" item, shows the window; there is no "Quit", since the engine owns the plugin's lifetime.
-Closing the window hides it, and the first close of a run shows a balloon: "Item Tracker is still
-running. Click its icon in the notification area to open it again." A replay has neither.
+The plugin has a page (`IOcrxPlugin.HasPage`, SDK page contract of Ocrx.Sdk 2.11): `view/` beside the
+executable, which OCRX 3.0.0 and later show inside their own window, from the plugin's icon in the left
+bar, and in a pop-out. The plugin opens no window and puts no icon in the notification area; Item
+Tracker 1.1's window, its tray icon and its two settings ("Open window at startup", "Window theme")
+went with 1.2.0. An engine older than 3.0.0 ignores the page: the tracker, the in-game line and the
+panel's two settings keep working, with no page to show.
 
-The setting "Open window at startup" (`openAtStartup`, a Toggle in the Window group, on by default)
-decides whether the window shows on the first connect of a run. Applying it only saves it for the next
-start. "Window theme" (`theme`, a Select in the Window group: Follow Windows, Light, Dark; Follow Windows
-by default) recolours the window at once: WebView2's preferred colour scheme answers the page's
-`prefers-color-scheme`, and the form paints the title bar and the background behind the page to match.
-Without the WebView2 Runtime the window shows a plain sentence saying so instead of the page.
+OCRX shows the page in a sandboxed frame with an opaque origin, serves only the files of `view/`, and
+relays messages between the page and the plugin without reading them. The page loads the SDK's bridge
+first (`ocrx-page.js`, put in `view/` by the Ocrx.Sdk package at build time, not kept in the
+repository) and talks only through it: `ocrx.post` to the plugin, `ocrx.onMessage` from it. The page's
+colours follow the OCRX window's theme, which the bridge sets as `data-ocrx-theme` on the root element.
 
-The page is served from `https://item-tracker.example/` (a virtual host mapped to `view/`, because ES
-modules do not load from `file://`); navigation anywhere else and new windows are refused, and the
-page carries its own `default-src 'self'` policy. After every snapshot rebuild `Window/ViewFeed` sends
-the document in-process (`PostWebMessageAsJson`), wrapped as `{ "type": "ocrx:view-data", "data": ... }`;
-the latest one waits for a window not shown yet. There is no data file and no size limit.
+The plugin's side is `Page/`. `ItemTracker.OnPageMessage` receives what the page posts; everything it
+sends goes through `Page/PageChannel`, in order: state through `PostToPageAsync`, which the SDK keeps
+per message `type` and replays to every page that opens later (first open, reload, pop-out, a page still
+open across a reconnect), and one-shot replies through `SendToPageAsync`. After every snapshot rebuild
+`Page/ViewFeed` posts the document, wrapped as `{ "type": "ocrx:view-data", "data": ... }`. The relay caps one message at 1 MiB
+(`PluginPage.MaxMessageBytes`); the whole history of a real install (134 logs, 1,262 moves, no
+inception date) made a 129,376-byte document on 2026-12-12, so every move kept per item still goes. A
+larger one would be refused and logged by `PageChannel`, and the page would keep what it showed.
+A replay feeds no page.
+
+The frame allows no browser storage (`localStorage` throws), so what the page used to keep there, the
+place picked and the reset notice closed, it asks the plugin to remember (`remember`), which keeps it in
+`page-memory.json` in the data root (`Page/PageMemory`) and posts it back as
+`{ "type": "ocrx:view-memory", "data": { "place", "resetSeen" } }`. It arrives after the first draw and
+fills only what that opening has not chosen yet.
 
 The page is plain ES modules (`model.js` pure rules, `dom.js` the one node maker, `render.js` DOM,
 `settings.js` the Settings tab, `main.js` entry). Everything the document says reaches the page through
@@ -86,7 +95,7 @@ free), where it was delivered, and how many purchases there were.
 
 A character reset is told once, above the list, as the standalone tracker's popup did: when, with which
 game version, the home chosen and how many items the tracker cleared. It shows while the reset is under
-30 days older than the document; OK closes it, and the page keeps that in `localStorage` with the place.
+30 days older than the document; OK closes it, and the plugin keeps that for the page with the place (`Page/PageMemory`).
 
 The status line names the game the newest log was written by (`GameVersionCatalog.Describe` of
 `HoldingResolver.LatestBuild`: the launcher's version when its logs name the build, else the build) and
@@ -97,18 +106,18 @@ Locations shows one station at a time, picked with two dropdowns above the list,
 logs last placed the player. Changing system opens the place there the player stands at, else the one
 something last happened at. A search keeps only the systems and places with a match, each with the units
 that matched, and moves to the first one when the place on show has none; the place picked comes back
-once the search is cleared. The page opens on the place picked last (kept in the page's `localStorage`,
-which may be missing: the page then works the same), else where the player is (`here`), else the place
+once the search is cleared. The page opens on the place picked last (kept for it by the plugin, see above;
+the page works the same without it), else where the player is (`here`), else the place
 something last happened at. A station the game's text has not named yet says so, with its id.
 
 ### The Settings tab
 
 Everything the engine's Settings panel offers for the plugin, plus what it has no control for, so the
-window is enough on its own. Both edit the same `settings.json` through the same `TrackerOptions` calls;
+page is enough on its own. Both edit the same `settings.json` through the same `TrackerOptions` calls;
 an edit on either side shows on the other (the panel from the plugin's next tick, since the SDK's
 services belong to the host loop).
 
-- **Logs**: the game log folder (text, with "Browse…", a folder picker the window opens itself; blank
+- **Logs**: the game log folder (text, with "Browse…", a native folder picker the plugin opens, since a page in a sandboxed frame cannot (`Page/FolderPicker`); blank
   finds it) and the **inception date** (a date picker, with "Clear" to read the whole history; a
   character reset moves it to the day of the reset, forward only, and **Set to last patch reset** puts
   back the day of the newest reset in the logs when a date set too late hides it). Both wait for **Save and rebuild**, which wipes the
@@ -118,24 +127,23 @@ services belong to the host loop).
 - **Names**: when the item names and the place list were last downloaded from the wiki, and **Refresh
   from wiki**: items, then places, then a rebuild (`WikiRefreshCallerPipeline`). A failure says which
   part and leaves raw class names in place.
-- **Window**: open at startup and theme, applied at once like the panel's.
 
-The page asks with `chrome.webview.postMessage({ "type": "ocrx:command", "command": ... })`
-(`Window/ViewCommand`: `saveLogSource`, `setOpenAtStartup`, `setTheme`, `refreshWiki`, `rescanLogs`,
-`browseLogDir`); the window takes messages from its own origin only and drops anything malformed whole.
-`Window/WindowSettings` runs each request off the window's thread, drops a long action asked for again
-while it runs, and answers with `{ "type": "ocrx:view-settings", "data": ... }` (`Window/SettingsMessage`)
-after every change and on start; the folder picker answers `{ "type": "ocrx:folder-picked", "path" }`.
+The page asks with `ocrx.post({ "type": "ocrx:command", "command": ... })`
+(`Page/ViewCommand`: `saveLogSource`, `refreshWiki`, `rescanLogs`, `browseLogDir`, `remember`); the
+plugin drops anything malformed whole, and a request that arrives before the tracker has started.
+`Page/PageSettings` runs each request on the pool, drops a long action asked for again
+while it runs, and answers with `{ "type": "ocrx:view-settings", "data": ... }` (`Page/SettingsMessage`)
+after every change and on start, kept for pages that open later; the folder picker answers, once only, `{ "type": "ocrx:folder-picked", "path" }`.
 A save carries a `request` number (random start per page load) that `savedRequest` hands back however
 the save ended, so the page lets go of exactly what it sent and keeps anything typed since. The last
 reset comes in the same message (`lastReset`, the wipe date it calls for, `findingReset` and
 `resetSearchFailed`): `Ingest/CharacterResetFinder` reads every log up to its first spawn, whatever the
 wipe date, and applies the resolver's rule (a creator before any spawn of a newly updated build), when
-the window opens and after each save, rescan or panel edit. It keeps what it read from rotated logs, and
+the tracker starts and after each save, rescan or panel edit. It keeps what it read from rotated logs, and
 a reset found for a folder no longer in effect is dropped. A ledger
 update does not redraw the Settings tab, so an open date picker or dropdown stays open. Writes of
 `settings.json` from the panel and the tab take turns (`TrackerOptions`), so neither undoes the other.
-The window keeps the latest view document and the latest settings apart, so one never redraws the other.
+The view document and the settings are kept apart (two message types), so one never redraws the other.
 
 ### The document (`schema` 2)
 
@@ -158,7 +166,8 @@ to (`IngestHealth.CurrentLocationId`), or null; it can name somewhere that is no
 space, and the page then ignores it.
 
 Tests: `tests/ItemTrackerPlugin.Tests/ViewDocumentTests.cs` (the document, the shipped page),
-`ViewMessageTests`, `WindowStartupTests`, `CloseNoticeTests`, `ViewCommandTests`, `SettingsMessageTests`,
-`WindowSettingsTests` (the window's rules, without UI) and
+`ViewMessageTests`, `ViewCommandTests`, `SettingsMessageTests`, `PageSettingsTests` (the Settings tab's
+rules), `PageChannelTests`, `ItemTrackerPageTests` (what a page that opens gets, and what its requests
+do, through `Ocrx.Sdk.Testing`'s `FakePluginServices`) and
 `tests/ItemTrackerView/` (the page, on `node --test` with a fake DOM and a fixture document whose
 keys a C# test pins to the real ones).

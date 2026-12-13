@@ -1,6 +1,5 @@
 using ItemTrackerPlugin.Data;
 using ItemTrackerPlugin.Ingest;
-using ItemTrackerPlugin.Window;
 
 namespace ItemTrackerPlugin.App;
 
@@ -12,7 +11,7 @@ public sealed class TrackerOptions
 
     /// <summary>
     /// Every write of settings.json loads it, changes one value and saves it back. The engine's panel and
-    /// the window's Settings tab write from different threads, so two writes at once would each save the
+    /// the page's Settings tab write from different threads, so two writes at once would each save the
     /// file as it was before the other and undo it; this makes them take turns.
     /// </summary>
     private readonly Lock _configGate = new();
@@ -25,12 +24,6 @@ public sealed class TrackerOptions
         set { lock (_logSourceGate) _logDir = value; }
     }
     public string DatabasePath { get; set; } = TrackerDb.DefaultPath;
-
-    /// <summary>Whether the window shows when the plugin starts; see <see cref="AppConfig.OpenAtStartup"/>.</summary>
-    public bool OpenAtStartup { get; set; } = true;
-
-    /// <summary>The window's colours; see <see cref="AppConfig.Theme"/>. An unknown stored value follows Windows.</summary>
-    internal WindowTheme Theme { get; set; } = WindowTheme.System;
 
     /// <summary>The wipe date; see <see cref="AppConfig.InceptionDate"/>. Null reads the whole history.</summary>
     public DateTimeOffset? InceptionDate
@@ -145,39 +138,7 @@ public sealed class TrackerOptions
             ConfigPath = configPath,
             LogDir = config.LogDir ?? LogFileLocator.DefaultLogDir,
             InceptionDate = config.InceptionDate,
-            OpenAtStartup = config.OpenAtStartup ?? true,
-            Theme = WindowThemes.TryParse(config.Theme, out var theme) ? theme : WindowTheme.System,
         };
-    }
-
-    /// <summary>
-    /// Persists "open window at startup" to settings.json and takes it here. It only decides the next
-    /// start, so nothing is restarted or rebuilt.
-    /// </summary>
-    public void SaveOpenAtStartup(bool open, string? configPath = null)
-    {
-        lock (_configGate)
-        {
-            var config = AppConfig.Load(configPath);
-            config.OpenAtStartup = open;
-            config.Save(configPath);
-        }
-        OpenAtStartup = open;
-    }
-
-    /// <summary>
-    /// Persists the window theme to settings.json and takes it here. Nothing is rebuilt; the window
-    /// recolours itself.
-    /// </summary>
-    internal void SaveTheme(WindowTheme theme, string? configPath = null)
-    {
-        lock (_configGate)
-        {
-            var config = AppConfig.Load(configPath);
-            config.Theme = WindowThemes.Format(theme);
-            config.Save(configPath);
-        }
-        Theme = theme;
     }
 
     /// <summary>

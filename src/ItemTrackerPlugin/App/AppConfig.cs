@@ -27,17 +27,9 @@ public sealed class AppConfig
     /// </summary>
     public DateTimeOffset? InceptionDate { get; set; }
 
-    /// <summary>
-    /// Whether the plugin's window shows when it starts. Null — never set — means yes, and is not
-    /// written, so a file from before the setting existed reads as the default.
-    /// </summary>
-    public bool? OpenAtStartup { get; set; }
-
-    /// <summary>
-    /// The window's colours as the setting's value ("system", "light" or "dark"). Null — never set —
-    /// follows Windows, and is not written.
-    /// </summary>
-    public string? Theme { get; set; }
+    // Item Tracker 1.1 also kept "OpenAtStartup" and "Theme" here, for the window it opened itself. Its
+    // page now shows inside the OCRX window and takes OCRX's theme, so both are gone: a file that still
+    // has them loads (unknown keys are ignored) and loses them on its next save.
 
     /// <summary>Same directory as the database: both are this install's private state.</summary>
     public static string DefaultPath => Path.Combine(

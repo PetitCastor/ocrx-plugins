@@ -397,6 +397,32 @@ test("the picked place is kept for the next opening", () => {
   assert.equal(chosen(open(data, memory).root, "Place"), "Levski (1)");
 });
 
+// Inside OCRX the page cannot keep anything itself: the plugin keeps it and sends it back after the page
+// has drawn, as { type: "ocrx:view-memory", data }.
+test("what the plugin kept arrives after the first draw and fills only what this opening has not chosen", () => {
+  const { root, view } = open(data);
+  assert.equal(chosen(root, "Place"), KEEGER);
+
+  view.receive({ type: "ocrx:view-memory", data: { place: "141810852", resetSeen: null } });
+  assert.equal(chosen(root, "Place"), "Levski (1)");
+
+  view.receive({ type: "ocrx:view-memory", data: { place: "3058615591", resetSeen: null } });
+  assert.equal(chosen(root, "Place"), "Levski (1)", "a place already shown is not taken away");
+
+  for (const kept of [null, "garbage", { place: 42 }]) view.receive({ type: "ocrx:view-memory", data: kept });
+  assert.equal(chosen(root, "Place"), "Levski (1)");
+});
+
+test("a reset notice the plugin says was closed stays closed", () => {
+  const recent = structuredClone(data);
+  recent.resets[0].at = "2026-10-25T18:30:00Z";
+  const { root, view } = open(recent);
+  assert.ok(pageText(root).includes("Character reset"));
+
+  view.receive({ type: "ocrx:view-memory", data: { place: null, resetSeen: "2026-10-25T18:30:00Z" } });
+  assert.ok(!pageText(root).includes("Character reset"));
+});
+
 test("a kept place that is gone, or kept state that is not the view's, falls back to where the player is", () => {
   for (const kept of [{ place: "gone" }, { place: 42 }, "garbage", 5, []]) {
     assert.equal(chosen(open(data, memoryOf(kept)).root, "Place"), KEEGER, JSON.stringify(kept));
@@ -707,9 +733,6 @@ const SETTINGS = {
   logDir: "E:\\Games\\StarCitizen\\LIVE",
   defaultLogDir: "C:\\Program Files\\Roberts Space Industries\\StarCitizen\\LIVE",
   inceptionDate: "2026-10-10",
-  openAtStartup: true,
-  theme: "system",
-  themes: [{ value: "system", label: "Follow Windows" }, { value: "light", label: "Light" }, { value: "dark", label: "Dark" }],
   wiki: { items: "2026-12-01T08:30:00Z", places: null },
   rebuilding: false,
   rescanning: false,
@@ -768,9 +791,8 @@ test("the Settings tab shows the values in effect and when the wiki names were d
   assert.ok(page.includes("Inception date"));
   assert.ok(page.includes("2026-12-01 08:30 UTC"));
   assert.ok(page.includes("never downloaded"));
-  assert.equal(control(root, "settings-open").checked, true);
-  assert.equal(control(root, "settings-theme").value, "system");
-  assert.deepEqual(control(root, "settings-theme").children.map((o) => o.textContent), ["Follow Windows", "Light", "Dark"]);
+  // The window settings went with Item Tracker 1.1's own window: the page shows inside OCRX, in its theme.
+  assert.ok(!all(root).some((n) => n.classList.contains("settings-open") || n.classList.contains("settings-theme")));
 });
 
 test("Save and rebuild waits for an edit, then sends the log folder and the inception date", () => {
@@ -879,22 +901,14 @@ test("the folder picker's answer fills the log folder without saving it", () => 
   assert.equal(settingsButton(root, "Save and rebuild").disabled, false);
 });
 
-test("the actions and the window settings each send their request", () => {
+test("the actions each send their request", () => {
   const { root, sent } = openSettings();
   settingsButton(root, "Refresh from wiki").onclick();
   settingsButton(root, "Rescan logs now").onclick();
-  const open = control(root, "settings-open");
-  open.checked = false;
-  open.onchange();
-  const theme = control(root, "settings-theme");
-  theme.value = "dark";
-  theme.onchange();
 
-  assert.deepEqual(sent.map((m) => [m.type, m.command, m.value]), [
-    ["ocrx:command", "refreshWiki", undefined],
-    ["ocrx:command", "rescanLogs", undefined],
-    ["ocrx:command", "setOpenAtStartup", false],
-    ["ocrx:command", "setTheme", "dark"],
+  assert.deepEqual(sent.map((m) => [m.type, m.command]), [
+    ["ocrx:command", "refreshWiki"],
+    ["ocrx:command", "rescanLogs"],
   ]);
 });
 
@@ -1011,6 +1025,26 @@ test("a second click on Save and rebuild before the plugin answers sends nothing
   assert.equal(sent.filter((m) => m.command === "saveLogSource").length, 2, "the next edit can be saved");
 });
 
+test("a save that gets no answer is let go after a while, unless its rebuild is running", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { root, view, sent } = openSettings();
+  const date = control(root, "settings-date");
+  date.value = "2026-11-20";
+  date.onchange();
+
+  settingsButton(root, "Save and rebuild").onclick();
+  view.receive(settingsMessage({ rebuilding: true }));
+  t.mock.timers.tick(10_000);
+  assert.equal(settingsButton(root, "Save and rebuild").disabled, true, "a running rebuild will answer");
+
+  view.receive(settingsMessage({ rebuilding: false }));
+  t.mock.timers.tick(10_000);
+  assert.equal(settingsButton(root, "Save and rebuild").disabled, false, "no answer: the save is let go");
+  assert.ok(pageText(root).includes("Not saved yet."), "the draft stays as typed");
+  settingsButton(root, "Save and rebuild").onclick();
+  assert.equal(sent.filter((m) => m.command === "saveLogSource").length, 2, "and can be saved again");
+});
+
 test("editing the log source keeps its fields in place, so a date typed digit by digit is not cut short", () => {
   const { root } = openSettings();
   const date = control(root, "settings-date");
@@ -1032,4 +1066,34 @@ test("editing the log source keeps its fields in place, so a date typed digit by
   assert.equal(control(root, "settings-date"), date);
   assert.equal(date.value, "");
   assert.equal(settingsButton(root, "Clear").disabled, true);
+});
+
+// main.js's own start-up, as OCRX runs it: ocrx-page.js has defined window.ocrx before the module loads,
+// and the page talks to the plugin through it and nothing else.
+test("in OCRX the page talks to the plugin only through the bridge", async () => {
+  const posted = [];
+  let deliver = null;
+  const app = new FakeNode("div");
+  globalThis.window = { ocrx: { post: (message) => posted.push(message), onMessage: (fn) => { deliver = fn; } } };
+  globalThis.document = { createElement: fakeDoc.createElement, get activeElement() { return fakeDoc.activeElement; }, getElementById: () => app };
+  try {
+    await import("../../src/ItemTrackerPlugin/view/main.js?hosted");
+  } finally {
+    delete globalThis.window;
+    delete globalThis.document;
+  }
+
+  assert.ok(pageText(app).includes("Settings"), "drawn before anything arrives");
+  assert.equal(typeof deliver, "function");
+  deliver(data);
+  deliver({ type: "ocrx:view-memory", data: { place: "141810852", resetSeen: null } });
+  assert.equal(chosen(app, "Place"), "Levski (1)");
+
+  choose(app, "Place", "Keeger");
+  assert.deepEqual(posted.at(-1), { type: "ocrx:command", command: "remember", place: "3058615591", resetSeen: null });
+
+  deliver(settingsMessage());
+  click(app, "Settings");
+  settingsButton(app, "Rescan logs now").onclick();
+  assert.deepEqual(posted.at(-1), { type: "ocrx:command", command: "rescanLogs" });
 });

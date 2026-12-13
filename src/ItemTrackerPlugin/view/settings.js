@@ -1,6 +1,6 @@
 // The Settings tab: the tracker's settings and the actions the engine's Settings panel has no control
 // for. It changes settings, never the ledger: what the tracker knows still comes only from the logs and
-// the screen. Every change goes to the plugin as a request (see Window/ViewCommand.cs), and what is shown
+// the screen. Every change goes to the plugin as a request (see Page/ViewCommand.cs), and what is shown
 // is what the plugin says is in effect, except the log folder and inception date being edited, which
 // wait for "Save and rebuild" because saving them wipes the ledger and reads the logs again.
 
@@ -23,7 +23,7 @@ export function renderSettings(doc, settings, draft, on) {
     return pane;
   }
 
-  pane.append(logsPanel(doc, settings, draft, on), namesPanel(doc, settings, on), windowPanel(doc, settings, on));
+  pane.append(logsPanel(doc, settings, draft, on), namesPanel(doc, settings, on));
   return pane;
 }
 
@@ -34,7 +34,7 @@ const busyWith = (settings, draft) => settings.rebuilding || settings.rescanning
 const saveState = (settings, draft) =>
   settings.rebuilding || draft.saving ? "Rebuilding the ledger from the logs…" : draft.dirty ? "Not saved yet." : "";
 // The newest patch reset in the logs, as the date field takes it, or null. A search for it runs when the
-// window opens and again after a save, a rescan or a panel edit; the date already known for the same folder
+// tracker starts and again after a save, a rescan or a panel edit; the date already known for the same folder
 // stays on the button meanwhile.
 const lastResetLabel = (settings) =>
   settings.lastReset ? `Set to last patch reset (${settings.lastReset})`
@@ -170,30 +170,5 @@ function namesPanel(doc, settings, on) {
 
   const said = note(doc, settings.namesNote);
   if (said) box.append(said);
-  return box;
-}
-
-function windowPanel(doc, settings, on) {
-  const box = panel(doc, "Window", null);
-
-  const open = el(doc, "input", "settings-open");
-  open.setAttribute("id", "settings-open");
-  open.setAttribute("type", "checkbox");
-  open.checked = settings.openAtStartup === true;
-  open.onchange = () => on.openAtStartup(open.checked);
-  const openRow = el(doc, "div", "field-row");
-  openRow.append(open, field(doc, "settings-open", "Open this window when OCRX starts the plugin"));
-  box.append(openRow, el(doc, "p", "hint", "Its icon in the notification area opens it at any time. Takes effect at the next start."));
-
-  const theme = el(doc, "select", "picker settings-theme");
-  theme.setAttribute("id", "settings-theme");
-  for (const t of settings.themes ?? []) {
-    const option = el(doc, "option", "", t.label);
-    option.value = t.value;
-    theme.append(option);
-  }
-  theme.value = settings.theme;
-  theme.onchange = () => on.theme(theme.value);
-  box.append(field(doc, "settings-theme", "Theme"), theme);
   return box;
 }

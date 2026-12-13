@@ -3,13 +3,15 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <!-- The page only ever loads its own files: the window maps them to one origin and refuses the rest. -->
+  <!-- The page only ever loads its own files; OCRX serves them from one folder in a sandboxed frame. -->
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Item Tracker</title>
   <link rel="stylesheet" href="view.css">
 </head>
 <body>
   <div id="app"></div>
+  <!-- The SDK's page bridge, copied into view/ by the Ocrx.Sdk package; it defines window.ocrx. -->
+  <script src="ocrx-page.js"></script>
   <script type="module" src="main.js"></script>
 </body>
 </html>

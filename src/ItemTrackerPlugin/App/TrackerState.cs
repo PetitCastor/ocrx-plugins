@@ -34,8 +34,8 @@ public sealed class TrackerState(
     private readonly Lock _gate = new();
 
     /// <summary>
-    /// One rebuild at a time. Rebuild is called from the ingest pass, the wiki refreshes, the
-    /// tray and the pages, and each reads the store then publishes what it read. Two at once
+    /// One rebuild at a time. Rebuild is called from the ingest pass, the wiki refreshes and
+    /// the page's Settings tab, and each reads the store then publishes what it read. Two at once
     /// let the one that read first publish last, replacing a snapshot that had the newest
     /// moves with one that did not — and nothing rebuilds again until something else moves.
     /// Run in turn, the last to publish is always the last to read.

@@ -13,21 +13,21 @@
   --conflict: #b91c1c;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    color-scheme: dark;
-    --bg: #0f172a;
-    --surface: #1e293b;
-    --surface-2: #273449;
-    --border: #334155;
-    --text: #e2e8f0;
-    --text-dim: #94a3b8;
-    --accent: #38bdf8;
-    --verified: #4ade80;
-    --deduced: #cbd5e1;
-    --stale: #fbbf24;
-    --conflict: #f87171;
-  }
+/* The theme of the OCRX window showing the page, which the bridge (ocrx-page.js) sets on the root
+   element and keeps current. Opened on its own, the bridge sets it from the system preference. */
+:root[data-ocrx-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f172a;
+  --surface: #1e293b;
+  --surface-2: #273449;
+  --border: #334155;
+  --text: #e2e8f0;
+  --text-dim: #94a3b8;
+  --accent: #38bdf8;
+  --verified: #4ade80;
+  --deduced: #cbd5e1;
+  --stale: #fbbf24;
+  --conflict: #f87171;
 }
 
 * { box-sizing: border-box; }
@@ -205,4 +205,3 @@ body {
 .action:disabled { opacity: 0.55; cursor: default; }
 .result { margin: 8px 0 0; color: var(--verified); }
 .result-error { color: var(--conflict); }
-.settings-theme { margin-top: 2px; }

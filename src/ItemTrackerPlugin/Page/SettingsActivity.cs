@@ -1,7 +1,7 @@
-namespace ItemTrackerPlugin.Window;
+namespace ItemTrackerPlugin.Page;
 
 /// <summary>
-/// What the window's Settings tab is busy with and the last thing each of its actions reported. A
+/// What the page's Settings tab is busy with and the last thing each of its actions reported. A
 /// note is null until its action has run once; <c>Error</c> marks one that failed. <c>SavedRequest</c> is
 /// the page's number for the last save that ended, however it ended. <c>LastReset</c> is the newest character
 /// patch reset the log folder in effect shows, whatever the wipe date, null until one is found; <c>FindingReset</c>
