@@ -12,7 +12,7 @@ body:
     attributes:
       label: Plugin
       options:
-        - SignaturePlugin
+        - Signature
         - Item Tracker
     validations:
       required: true
@@ -36,7 +36,7 @@ body:
     id: display
     attributes:
       label: Resolution and display mode
-      description: The game's resolution and whether it runs windowed, borderless or fullscreen. Add your in-game FOV for a SignaturePlugin reading problem.
+      description: The game's resolution and whether it runs windowed, borderless or fullscreen. Add your in-game FOV for a Signature reading problem.
       placeholder: 2560x1440, borderless, FOV 90
   - type: textarea
     id: what-happened
@@ -57,7 +57,7 @@ body:
       label: Steps to reproduce
       description: What you did in the game and in OCRX, in order.
       placeholder: |
-        1. Started SignaturePlugin from the tray menu
+        1. Started Signature from the tray menu
         2. Opened scan mode on an asteroid
         3. The overlay never appeared
   - type: textarea
@@ -70,7 +70,7 @@ body:
     attributes:
       label: Log excerpts
       description: |
-        SignaturePlugin: the output of `SignaturePlugin.exe --verbose` (see its [troubleshooting section](https://github.com/PetitCastor/ocrx-plugins/blob/master/src/SignaturePlugin/README.md#troubleshooting)).
+        Signature: the output of `SignaturePlugin.exe --verbose` (see its [troubleshooting section](https://github.com/PetitCastor/ocrx-plugins/blob/master/src/SignaturePlugin/README.md#troubleshooting)).
         Item Tracker: `tracker.log` in `%LOCALAPPDATA%\OCRX\ItemTracker`, and the relevant lines of the game's `Game.log`.
         `Game.log` contains your RSI handle and other account details: share only the lines around the problem and remove anything you do not want public.
       render: text
