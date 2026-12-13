@@ -55,7 +55,7 @@ public sealed class TrackerOptionsTests : IDisposable
         var before = wipeDate is null
             ? (DateTimeOffset?)null
             : new DateTimeOffset(DateTime.Parse(wipeDate, System.Globalization.CultureInfo.InvariantCulture), TimeSpan.Zero);
-        new AppConfig { LogDir = _options.LogDir, InceptionDate = before, Theme = "dark" }.Save(configPath);
+        new AppConfig { LogDir = _options.LogDir, InceptionDate = before }.Save(configPath);
         _options.InceptionDate = before;
         var resetAt = new DateTimeOffset(2026, 11, 10, 18, 45, 0, TimeSpan.Zero);
         var resetDay = new DateTimeOffset(2026, 11, 10, 0, 0, 0, TimeSpan.Zero);
@@ -65,8 +65,8 @@ public sealed class TrackerOptionsTests : IDisposable
         var expected = moves ? resetDay : before;
         var saved = AppConfig.Load(configPath);
         Assert.Equal(
-            (moves, expected, expected, "dark"),
-            (moved, _options.InceptionDate, saved.InceptionDate, saved.Theme));
+            (moves, expected, expected, _options.LogDir),
+            (moved, _options.InceptionDate, saved.InceptionDate, saved.LogDir));
     }
 
     [Fact]

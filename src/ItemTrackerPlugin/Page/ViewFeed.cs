@@ -1,9 +1,9 @@
 using ItemTrackerPlugin.App;
 
-namespace ItemTrackerPlugin.Window;
+namespace ItemTrackerPlugin.Page;
 
 /// <summary>
-/// Hands the window a fresh message each time the snapshot is rebuilt, and once at the start when a
+/// Hands the page a fresh view document each time the snapshot is rebuilt, and once at the start when a
 /// snapshot already exists. Before the first rebuild there is nothing to send: an empty document would
 /// show "no items" for a ledger that is still loading. Never throws: a failed build costs one update.
 /// </summary>
@@ -36,7 +36,7 @@ internal sealed class ViewFeed : IDisposable
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                _log?.Invoke($"ItemTrackerPlugin: could not update the window: {ex.Message}");
+                _log?.Invoke($"ItemTrackerPlugin: could not update the page: {ex.Message}");
             }
         }
     }

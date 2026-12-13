@@ -2,10 +2,10 @@ using System.Globalization;
 using System.Text.Json.Nodes;
 using ItemTrackerPlugin.App;
 
-namespace ItemTrackerPlugin.Window;
+namespace ItemTrackerPlugin.Page;
 
 /// <summary>
-/// What the window's Settings tab shows: the values in effect, when the wiki names were last
+/// What the page's Settings tab shows: the values in effect, when the wiki names were last
 /// downloaded, and what the tab's actions are doing. Sent as <c>{ "type": "ocrx:view-settings",
 /// "data": ... }</c> beside the view document, on its own, so a settings change never rebuilds the
 /// ledger view and a ledger change never resets what is being typed in the tab.
@@ -23,18 +23,11 @@ internal static class SettingsMessage
         TrackerOptions options, string defaultLogDir, DateTimeOffset? itemsAt, DateTimeOffset? placesAt,
         SettingsActivity activity)
     {
-        var themes = new JsonArray();
-        foreach (var option in WindowThemes.Options)
-            themes.Add(new JsonObject { ["value"] = option.Value, ["label"] = option.Label });
-
         var data = new JsonObject
         {
             ["logDir"] = options.LogDir,
             ["defaultLogDir"] = defaultLogDir,
             ["inceptionDate"] = options.InceptionDate?.ToString(DateFormat, CultureInfo.InvariantCulture) ?? "",
-            ["openAtStartup"] = options.OpenAtStartup,
-            ["theme"] = WindowThemes.Format(options.Theme),
-            ["themes"] = themes,
             ["wiki"] = new JsonObject { ["items"] = Time(itemsAt), ["places"] = Time(placesAt) },
             ["rebuilding"] = activity.Rebuilding,
             ["rescanning"] = activity.Rescanning,

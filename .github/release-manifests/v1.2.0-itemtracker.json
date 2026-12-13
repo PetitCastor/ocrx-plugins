@@ -1,0 +1,14 @@
+{
+  "tag": "v1.2.0-itemtracker",
+  "channel": "stable",
+  "plugins": [
+    "ItemTrackerPlugin"
+  ],
+  "notes": "Item Tracker 1.2.0: its page shows inside the OCRX window. Needs OCRX engine v3.0.0 or later to show the page; on an older engine the tracker, the in-game status line and the OCRX Settings panel keep working, with no page. No longer needs the WebView2 Runtime of its own. Built on Ocrx.Sdk 2.11.0.",
+  "changes": [
+    "Added: Item Tracker's page opens inside the OCRX window, from its icon in the left bar, with all its tabs, Settings included. It follows the OCRX theme.",
+    "Changed: Item Tracker's page needs OCRX 3.0.0 or later. On an older OCRX the tracker and its in-game line keep working, with no page or window to open.",
+    "Removed: Item Tracker no longer opens a window of its own or puts an icon in the notification area.",
+    "Removed: The Open window at startup and Window theme settings, which only applied to that window."
+  ]
+}

@@ -3,9 +3,9 @@ using ItemTrackerPlugin.App;
 using ItemTrackerPlugin.Ingest;
 using ItemTrackerPlugin.Naming;
 using ItemTrackerPlugin.Overlay;
+using ItemTrackerPlugin.Page;
 using ItemTrackerPlugin.Reconcile;
 using ItemTrackerPlugin.Screen;
-using ItemTrackerPlugin.Window;
 using Microsoft.Data.Sqlite;
 using Ocrx.Sdk;
 
@@ -18,27 +18,33 @@ namespace ItemTrackerPlugin;
 /// observations (<see cref="ScreenReader"/>), which it stores for the reconciliation the ledger
 /// snapshot runs (<see cref="Reconciler"/>). What the user sees comes from two places: the in-game
 /// status line while an inventory screen is open (<see cref="InventoryStatus"/>, drawn by the SDK
-/// overlay), and the plugin's own window with its tray icon (<see cref="TrackerWindow"/>). The window's
-/// Settings tab (<see cref="WindowSettings"/>) edits the same settings as the engine's panel and holds
-/// the actions the panel has no control for: refreshing the wiki names and rescanning the logs.
+/// overlay), and the plugin's page (<c>view/</c>), which OCRX shows inside its own window and which this
+/// class feeds through the SDK page bridge (<see cref="PageChannel"/>). The page's Settings tab
+/// (<see cref="PageSettings"/>) edits the same settings as the engine's panel and holds the actions the
+/// panel has no control for: refreshing the wiki names and rescanning the logs. An engine older than
+/// 3.0.0 shows no page: the tracker, the in-game line and the panel's two settings keep working.
 /// </summary>
 public sealed class ItemTracker : IOcrxPlugin, IAsyncDisposable
 {
     /// <summary>Opaque to the engine, which forwards each back untouched on a user edit.</summary>
     internal const string LogDirSettingId = "logDir";
     internal const string WipeDateSettingId = "wipeDate";
-    internal const string OpenAtStartupSettingId = "openAtStartup";
-    internal const string ThemeSettingId = "theme";
 
     private const string WipeDateFormat = "yyyy-MM-dd";
 
     private static readonly TimeSpan StartRetryGap = TimeSpan.FromSeconds(30);
+
+    /// <summary>How long the end of the run waits for messages still on their way to the page.</summary>
+    private static readonly TimeSpan PageDrainWait = TimeSpan.FromSeconds(5);
 
     private TrackerHost? _host;
     private DateTime _nextStartAttempt;
     private int _republishSettings;
 
     public string Name => "ItemTrackerPlugin";
+
+    /// <summary>The page in <c>view/</c>, shown by OCRX 3.0.0 and later; an older engine ignores it.</summary>
+    public bool HasPage => true;
 
     private readonly ScreenReader _screen;
     private readonly bool _fixedSet;
@@ -50,15 +56,21 @@ public sealed class ItemTracker : IOcrxPlugin, IAsyncDisposable
     private string? _lastShown;
     private int? _lastQuantity;
     private readonly InventoryStatus _status = new();
-    private readonly Func<string, TrackerWindow>? _startWindow;
-    private TrackerWindow? _window;
+    private readonly Func<string?, CancellationToken, Task<string?>> _pickFolder;
+    private readonly Func<bool, CancellationToken, Task<TrackerHost>> _startTracker;
+    private PageChannel? _page;
+    private PageMemory? _memory;
     private ViewFeed? _feed;
-    private WindowSettings? _settings;
+    private PageSettings? _settings;
+    private int _picking;
+
+    /// <summary>Set once the run ends: a page request or a picker that closes after that writes nothing.</summary>
+    private volatile bool _stopping;
 
     /// <summary>Keeps what it read from rotated logs, so the Settings tab's search for the last reset
     /// rereads only the live log.</summary>
     private readonly CharacterResetFinder _resetFinder = new();
-    private bool _windowDecided;
+    private bool _pageStarted;
     private (DateTimeOffset Built, string? Id, StationStatus? Value)? _stationCache;
     private string? _openedId;
     private DateTime _openedCheckedAt;
@@ -73,7 +85,7 @@ public sealed class ItemTracker : IOcrxPlugin, IAsyncDisposable
     /// dropped, so one misread header does not cost two subscription round trips.</summary>
     private const int LeaveAfterTicks = 3;
 
-    public ItemTracker() : this(fixedSet: false, startWindow: StartWindow)
+    public ItemTracker() : this(fixedSet: false)
     {
     }
 
@@ -82,13 +94,21 @@ public sealed class ItemTracker : IOcrxPlugin, IAsyncDisposable
     /// corpus), so its expectations need the full set from the start. It costs about 150 ms per
     /// scan against 50 ms for the headers alone, which is why live use switches.</param>
     /// <param name="startHost">False keeps the ledger from starting, for tests of the screen side.</param>
-    /// <param name="startWindow">Builds the window and tray icon from the tracker's data root; null,
-    /// as in every test, runs without them.</param>
-    internal ItemTracker(bool fixedSet, bool startHost = true, Func<string, TrackerWindow>? startWindow = null)
+    /// <param name="pickFolder">Shows the folder picker the page's "Browse" button asks for, from a
+    /// folder, and returns the one picked or null; the native <see cref="FolderPicker"/> unless a test
+    /// stands in for it.</param>
+    /// <param name="startTracker">Starts the ledger, given whether the engine is replaying; the real data
+    /// root (a throwaway one in a replay) unless a test gives it a scratch one.</param>
+    internal ItemTracker(
+        bool fixedSet,
+        bool startHost = true,
+        Func<string?, CancellationToken, Task<string?>>? pickFolder = null,
+        Func<bool, CancellationToken, Task<TrackerHost>>? startTracker = null)
     {
+        _startTracker = startTracker ?? TrackerHost.StartAsync;
         _fixedSet = fixedSet;
         _startHost = startHost;
-        _startWindow = startWindow;
+        _pickFolder = pickFolder ?? FolderPicker.PickAsync;
         _rois = fixedSet ? ScreenRois.For(ScreenContext.Kiosk) : ScreenRois.Idle;
         _screen = new ScreenReader(CurrentClasses);
     }
@@ -273,7 +293,7 @@ public sealed class ItemTracker : IOcrxPlugin, IAsyncDisposable
 
     /// <summary>
     /// The game's item names, loaded once the log folder is known. Built on the tick thread but forgotten
-    /// from the window's Settings tab too (<see cref="ForgetClasses"/>): one built from a folder that
+    /// from the page's Settings tab too (<see cref="ForgetClasses"/>): one built from a folder that
     /// changed meanwhile is used for this read and not kept.
     /// </summary>
     private ItemClassResolver? CurrentClasses()
@@ -313,7 +333,7 @@ public sealed class ItemTracker : IOcrxPlugin, IAsyncDisposable
         {
             try
             {
-                _host = await TrackerHost.StartAsync(services.Engine.ReplayMode, ct);
+                _host = await _startTracker(services.Engine.ReplayMode, ct);
                 _host.Options.InceptionDateFollowed += () =>
                 {
                     Interlocked.Exchange(ref _republishSettings, 1);
@@ -328,38 +348,122 @@ public sealed class ItemTracker : IOcrxPlugin, IAsyncDisposable
             }
         }
 
-        StartWindowOnce(_host, services);
+        StartPageOnce(_host, services);
         await services.PublishSettingsAsync(BuildSpec(_host.Options), ct);
     }
 
     /// <summary>
-    /// The window and its tray icon, once per run, after the first successful start: a reconnect
-    /// reuses them, and a replay never has them.
+    /// Feeds the page, once per run, after the first successful start: the view document on every
+    /// snapshot rebuild and the Settings tab's state on every change, both kept by the SDK and replayed to
+    /// a page that opens later (first open, reload, pop-out, a page still open across a reconnect). A
+    /// replay has no page to feed.
     /// </summary>
-    private void StartWindowOnce(TrackerHost host, IPluginServices services)
+    private void StartPageOnce(TrackerHost host, IPluginServices services)
     {
-        if (_windowDecided) return;
-        _windowDecided = true;
+        if (_pageStarted || services.Engine.ReplayMode) return;
+        _pageStarted = true;
 
-        var start = WindowStartup.Decide(services.Engine.ReplayMode, host.Options.OpenAtStartup);
-        if (start == WindowStart.None || _startWindow is null) return;
+        var page = new PageChannel(services);
+        _memory = new PageMemory(Path.Combine(host.DataRoot, PageMemory.FileName));
+        page.Post(_memory.Message());
+        _page = page;
+        _feed = new ViewFeed(host.State, page.Post, services.Log);
 
-        var window = _startWindow(host.DataRoot);
-        _window = window;
-        window.SetTheme(host.Options.Theme);
-        _feed = new ViewFeed(host.State, window.Post, services.Log);
-
-        var settings = new WindowSettings(host.Options, host.SettingsPath, Backend(host, window), window.PostSettings, services.Log);
-        _settings = settings;
-        window.CommandReceived += command => settings.Accept(command);
+        var settings = new PageSettings(host.Options, host.SettingsPath, Backend(host), page.Post, services.Log);
+        Volatile.Write(ref _settings, settings);
         settings.Publish();
         _ = settings.FindLastReset();
-
-        if (start == WindowStart.Open) window.Show();
     }
 
-    /// <summary>The window's Settings tab, wired to the running tracker.</summary>
-    private WindowSettingsBackend Backend(TrackerHost host, TrackerWindow window) => new()
+    /// <summary>
+    /// A request from the page's Settings tab (<see cref="ViewCommand"/>). The page is the user's input,
+    /// relayed by the engine unread, so anything that is not a known request is logged and dropped. The
+    /// SDK hands page messages over one at a time, so nothing here waits for the work: a rebuild runs on
+    /// the pool and answers through the Settings tab's state, and the folder picker answers once closed.
+    /// </summary>
+    public Task OnPageMessage(string json, IPluginServices services, CancellationToken ct)
+    {
+        if (!ViewCommand.TryParse(json, out var command) || command is null)
+        {
+            services.Log("ItemTrackerPlugin: ignoring a message from the page that is not a known request.");
+            return Task.CompletedTask;
+        }
+
+        if (_stopping) return Task.CompletedTask;
+        if (services.Engine.ReplayMode)
+        {
+            services.Log($"ItemTrackerPlugin: ignoring a request from the page ({command.Kind}): a replay has no page.");
+            return Task.CompletedTask;
+        }
+        if (Volatile.Read(ref _settings) is not { } settings || _page is not { } page)
+        {
+            services.Log($"ItemTrackerPlugin: ignoring a request from the page ({command.Kind}): the tracker has not started yet.");
+            return Task.CompletedTask;
+        }
+
+        switch (command.Kind)
+        {
+            case ViewCommandKind.BrowseLogDir:
+                _ = BrowseLogDirAsync(command.LogDir, page, services);
+                break;
+            case ViewCommandKind.Remember:
+                Remember(new PageMemoryState(command.Place, command.ResetSeen), page, services);
+                break;
+            default:
+                _ = settings.Accept(command);
+                break;
+        }
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Kept for the page's next opening, and posted as its current state so a reload or a pop-out opened
+    /// meanwhile starts from it too. A write that fails keeps it for this run only.
+    /// </summary>
+    private void Remember(PageMemoryState state, PageChannel page, IPluginServices services)
+    {
+        if (_memory is not { } memory) return;
+        try
+        {
+            memory.Save(state);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            services.Log($"ItemTrackerPlugin: could not keep the page's place for its next opening: {ex.Message}");
+        }
+
+        page.Post(PageMemory.Message(state));
+    }
+
+    /// <summary>
+    /// One picker at a time: a second click while one is open is dropped (and logged), not queued. The answer is a
+    /// one-shot message, so a page opened later never refills its field with an old pick. Not tied to
+    /// the session token: a reconnect while the picker is open still delivers the pick to the page.
+    /// </summary>
+    private async Task BrowseLogDirAsync(string? from, PageChannel page, IPluginServices services)
+    {
+        if (Interlocked.Exchange(ref _picking, 1) == 1)
+        {
+            services.Log("ItemTrackerPlugin: the folder picker is already open; ignoring another Browse.");
+            return;
+        }
+        try
+        {
+            if (await _pickFolder(from, CancellationToken.None) is { Length: > 0 } picked && !_stopping)
+                page.Send(SettingsMessage.FolderPicked(picked));
+        }
+        catch (Exception ex)
+        {
+            services.Log($"ItemTrackerPlugin: the folder picker failed: {ex.Message}");
+        }
+        finally
+        {
+            Volatile.Write(ref _picking, 0);
+        }
+    }
+
+    /// <summary>The page's Settings tab, wired to the running tracker.</summary>
+    private PageSettingsBackend Backend(TrackerHost host) => new()
     {
         ApplyLogSource = (logDir, date, ct) =>
             host.Options.ApplyLogSourceAsync(logDir, date, host.Watcher, host.SettingsPath, ct),
@@ -371,7 +475,6 @@ public sealed class ItemTracker : IOcrxPlugin, IAsyncDisposable
             host.State.Rebuild,
             ct),
         WikiTimes = () => (host.State.Names.LastRefresh(), host.Places.LastRefresh()),
-        ApplyTheme = window.SetTheme,
         // The panel is republished from the next tick: the SDK's services belong to the host loop.
         SettingsChanged = () => Interlocked.Exchange(ref _republishSettings, 1),
         // The game's item names are read from the log folder's install; the next read reloads them.
@@ -379,18 +482,12 @@ public sealed class ItemTracker : IOcrxPlugin, IAsyncDisposable
         FindLastReset = _resetFinder.Latest,
     };
 
-    /// <summary>The page ships beside the exe; WebView2 keeps its profile in the tracker's data root.</summary>
-    private static TrackerWindow StartWindow(string dataRoot) => TrackerWindow.Start(
-        Path.Combine(AppContext.BaseDirectory, "view"),
-        Path.Combine(dataRoot, "WebView2"),
-        Console.Error.WriteLine);
-
     /// <summary>
     /// Applies an edit to the log folder or the wipe date through the tracker's own "Save and
-    /// rebuild" path, which persists, wipes and re-reads the logs. "Open window at startup" is only
-    /// saved: it decides the next start and neither opens nor closes the window now. "Window theme" is
-    /// saved and recolours the window at once. An edit the tracker cannot use is logged and dropped;
-    /// the republished spec then shows the values still in effect.
+    /// rebuild" path, which persists, wipes and re-reads the logs. An edit the tracker cannot use is
+    /// logged and dropped; the republished spec then shows the values still in effect. Item Tracker 1.1's
+    /// "Open window at startup" and "Window theme" are gone with its window: an edit of either, from a
+    /// panel still showing the old spec, is ignored like any id the tracker does not know.
     /// </summary>
     public async Task OnApplySettings(ApplySettings apply, IPluginServices services, CancellationToken ct)
     {
@@ -402,7 +499,7 @@ public sealed class ItemTracker : IOcrxPlugin, IAsyncDisposable
         }
         finally
         {
-            // The window's Settings tab shows the same values: whatever the panel changed, it changed there,
+            // The page's Settings tab shows the same values: whatever the panel changed, it changed there,
             // the log folder included, whose last reset is looked for again.
             _settings?.Publish();
             _ = _settings?.FindLastReset();
@@ -412,54 +509,9 @@ public sealed class ItemTracker : IOcrxPlugin, IAsyncDisposable
     private async Task ApplyPanelEditsAsync(TrackerHost host, ApplySettings apply, IPluginServices services, CancellationToken ct)
     {
         var options = host.Options;
-        var openEdit = apply.Values.FirstOrDefault(v => v.Id == OpenAtStartupSettingId);
-        if (openEdit is not null)
-        {
-            if (WindowStartup.TryParseToggle(openEdit.Value, out var open))
-            {
-                try
-                {
-                    options.SaveOpenAtStartup(open, host.SettingsPath);
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                    // The log edits of the same apply still go through; the republished spec shows the value kept.
-                    services.Log($"ItemTrackerPlugin: could not save open at startup: {ex.Message}");
-                }
-            }
-            else
-                services.Log($"ItemTrackerPlugin: ignoring open at startup '{openEdit.Value}'; expected true or false.");
-        }
-
-        var themeEdit = apply.Values.FirstOrDefault(v => v.Id == ThemeSettingId);
-        if (themeEdit is not null)
-        {
-            if (WindowThemes.TryParse(themeEdit.Value, out var theme))
-            {
-                try
-                {
-                    options.SaveTheme(theme, host.SettingsPath);
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                    // Not saved, but the window still takes it for this run.
-                    options.Theme = theme;
-                    services.Log($"ItemTrackerPlugin: could not save the window theme: {ex.Message}");
-                }
-
-                _window?.SetTheme(theme);
-            }
-            else
-                services.Log($"ItemTrackerPlugin: ignoring window theme '{themeEdit.Value}'; expected system, light or dark.");
-        }
-
         var logDirEdit = apply.Values.FirstOrDefault(v => v.Id == LogDirSettingId);
         var wipeDateEdit = apply.Values.FirstOrDefault(v => v.Id == WipeDateSettingId);
-        if (logDirEdit is null && wipeDateEdit is null)
-        {
-            if (openEdit is not null || themeEdit is not null) await services.PublishSettingsAsync(BuildSpec(options), ct);
-            return;
-        }
+        if (logDirEdit is null && wipeDateEdit is null) return;
 
         var logDir = logDirEdit is null ? options.LogDir
             : string.IsNullOrWhiteSpace(logDirEdit.Value) ? LogFileLocator.DefaultLogDir
@@ -487,7 +539,7 @@ public sealed class ItemTracker : IOcrxPlugin, IAsyncDisposable
         finally
         {
             // After the source changed, not before: a read in between would rebuild the names from the
-            // old folder and keep them, as the generation had not moved yet. The window's save does the same.
+            // old folder and keep them, as the generation had not moved yet. The page's save does the same.
             ForgetClasses();
         }
 
@@ -523,31 +575,28 @@ public sealed class ItemTracker : IOcrxPlugin, IAsyncDisposable
                 Label: "Inception date",
                 Type: SettingsFieldType.String,
                 Value: options.InceptionDate?.ToString(WipeDateFormat, CultureInfo.InvariantCulture) ?? "",
-                Help: "yyyy-MM-dd, such as the day of the last wipe. Everything logged before it is ignored. Blank reads the whole history. Changing it rebuilds the ledger from the logs. The Item Tracker window's Settings tab has a date picker for it.",
+                Help: "yyyy-MM-dd, such as the day of the last wipe. Everything logged before it is ignored. Blank reads the whole history. Changing it rebuilds the ledger from the logs. On OCRX 3.0.0 and later, the Settings tab of Item Tracker's page has a date picker for it.",
                 Group: "Logs"),
-            new SettingsField(
-                Id: OpenAtStartupSettingId,
-                Label: "Open window at startup",
-                Type: SettingsFieldType.Toggle,
-                Value: WindowStartup.FormatToggle(options.OpenAtStartup),
-                Help: "Shows the Item Tracker window when OCRX starts the plugin. Its icon in the notification area opens it at any time. Takes effect at the next start.",
-                Group: "Window"),
-            new SettingsField(
-                Id: ThemeSettingId,
-                Label: "Window theme",
-                Type: SettingsFieldType.Select,
-                Value: WindowThemes.Format(options.Theme),
-                Help: "Light or dark colours for the Item Tracker window. Follow Windows matches the app mode chosen in Windows settings and changes with it. Takes effect at once.",
-                Options: WindowThemes.Options,
-                Group: "Window"),
         ]);
 
     public async ValueTask DisposeAsync()
     {
+        _stopping = true;
         // First: a rebuild it started writes to the store the host is about to close.
         if (_settings is not null) await _settings.DisposeAsync();
         _feed?.Dispose();
-        _window?.Dispose();
+        // What was handed to the page before the store closes is written (or dropped) first.
+        if (_page is not null)
+        {
+            try
+            {
+                await _page.Drained.WaitAsync(PageDrainWait);
+            }
+            catch (TimeoutException)
+            {
+                // A write stuck on a pipe that is going away: the page loses what was left, the store closes.
+            }
+        }
         if (_host is not null) await _host.DisposeAsync();
     }
 }

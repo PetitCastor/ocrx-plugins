@@ -1,24 +1,24 @@
 using ItemTrackerPlugin.App;
 using ItemTrackerPlugin.Ingest;
 
-namespace ItemTrackerPlugin.Window;
+namespace ItemTrackerPlugin.Page;
 
 /// <summary>
-/// The window's Settings tab, on the plugin's side: carries out what the tab asks (<see cref="ViewCommand"/>)
+/// The page's Settings tab, on the plugin's side: carries out what the tab asks (<see cref="ViewCommand"/>)
 /// and sends it what is in effect (<see cref="SettingsMessage"/>). It edits the same settings.json as the
 /// engine's Settings panel, through the same <see cref="TrackerOptions"/> calls, so an edit from either
-/// side is the same edit; <see cref="WindowSettingsBackend.SettingsChanged"/> tells the panel.
+/// side is the same edit; <see cref="PageSettingsBackend.SettingsChanged"/> tells the panel.
 /// <para>
-/// Each request runs off the window's thread and never throws: an action that fails says so in the tab
+/// Each request runs off the caller's thread and never throws: an action that fails says so in the tab
 /// and in the plugin's log, and the values shown fall back to those in effect. A long action asked for
 /// again while it runs is ignored rather than queued.
 /// </para>
 /// </summary>
-internal sealed class WindowSettings : IAsyncDisposable
+internal sealed class PageSettings : IAsyncDisposable
 {
     private readonly TrackerOptions _options;
     private readonly string _settingsPath;
-    private readonly WindowSettingsBackend _backend;
+    private readonly PageSettingsBackend _backend;
     private readonly Action<string> _post;
     private readonly Action<string> _log;
     private readonly Func<string> _defaultLogDir;
@@ -31,8 +31,8 @@ internal sealed class WindowSettings : IAsyncDisposable
     private int _findsPending;
     private string? _lastResetDir;
 
-    public WindowSettings(
-        TrackerOptions options, string settingsPath, WindowSettingsBackend backend, Action<string> post,
+    public PageSettings(
+        TrackerOptions options, string settingsPath, PageSettingsBackend backend, Action<string> post,
         Action<string> log, Func<string>? defaultLogDir = null)
     {
         _options = options;
@@ -63,7 +63,7 @@ internal sealed class WindowSettings : IAsyncDisposable
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                _log($"ItemTrackerPlugin: could not update the window's settings: {ex.Message}");
+                _log($"ItemTrackerPlugin: could not update the page's settings: {ex.Message}");
             }
         }
     }
@@ -76,7 +76,7 @@ internal sealed class WindowSettings : IAsyncDisposable
 
     /// <summary>
     /// Looks for the newest patch reset in the log folder in effect and sends the tab what it found,
-    /// for its "Set to last patch reset" button. Called once the window is up and again whenever the
+    /// for its "Set to last patch reset" button. Called once the tracker has started and again whenever the
     /// folder or the logs may have changed. The task never faults.
     /// <para>
     /// The tab hears at once that a search is under way. Searches run one at a time and each reads the
@@ -151,12 +151,6 @@ internal sealed class WindowSettings : IAsyncDisposable
                 case ViewCommandKind.SaveLogSource:
                     await SaveLogSourceAsync(command.LogDir ?? "", command.InceptionDate ?? "", command.Request, ct);
                     break;
-                case ViewCommandKind.SetOpenAtStartup:
-                    SetOpenAtStartup(command.Open);
-                    break;
-                case ViewCommandKind.SetTheme:
-                    SetTheme(command.Theme);
-                    break;
                 case ViewCommandKind.RefreshWiki:
                     await RefreshWikiAsync(ct);
                     break;
@@ -164,18 +158,20 @@ internal sealed class WindowSettings : IAsyncDisposable
                     await RescanAsync(ct);
                     break;
                 case ViewCommandKind.BrowseLogDir:
-                    // The window answers this one itself: the picker needs its thread and its form.
+                case ViewCommandKind.Remember:
+                    // The plugin answers these itself (ItemTracker.OnPageMessage): the picker is native, and the
+                    // page's memory is not a setting.
                     break;
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             // The plugin is stopping: there is no page left to answer, only the log.
-            _log($"ItemTrackerPlugin: a settings action from the window ({command.Kind}) stopped with the plugin.");
+            _log($"ItemTrackerPlugin: a settings action from the page ({command.Kind}) stopped with the plugin.");
         }
         catch (Exception ex)
         {
-            _log($"ItemTrackerPlugin: a settings action from the window failed: {ex.Message}");
+            _log($"ItemTrackerPlugin: a settings action from the page failed: {ex.Message}");
         }
     }
 
@@ -224,56 +220,6 @@ internal sealed class WindowSettings : IAsyncDisposable
             Update(a => a with { Rebuilding = false, LogsNote = note, SavedRequest = request });
             Publish();
             _ = FindLastReset();
-        }
-    }
-
-    // Whatever stops a save, the page hears back what is in effect, so its checkbox and theme list never
-    // show a value that was not kept.
-    private void SetOpenAtStartup(bool open)
-    {
-        try
-        {
-            _options.SaveOpenAtStartup(open, _settingsPath);
-            _backend.SettingsChanged();
-        }
-        catch (Exception ex)
-        {
-            _log($"ItemTrackerPlugin: could not save open at startup: {ex.Message}");
-        }
-        finally
-        {
-            Publish();
-        }
-    }
-
-    private void SetTheme(string? value)
-    {
-        if (!WindowThemes.TryParse(value, out var theme))
-        {
-            _log($"ItemTrackerPlugin: ignoring window theme '{value}'; expected system, light or dark.");
-            Publish();
-            return;
-        }
-
-        try
-        {
-            try
-            {
-                _options.SaveTheme(theme, _settingsPath);
-            }
-            catch (Exception ex)
-            {
-                // Not saved, but the window still takes it for this run.
-                _options.Theme = theme;
-                _log($"ItemTrackerPlugin: could not save the window theme: {ex.Message}");
-            }
-
-            _backend.ApplyTheme(theme);
-            _backend.SettingsChanged();
-        }
-        finally
-        {
-            Publish();
         }
     }
 

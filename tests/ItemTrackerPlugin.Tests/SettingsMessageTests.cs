@@ -1,6 +1,6 @@
 using System.Text.Json.Nodes;
 using ItemTrackerPlugin.App;
-using ItemTrackerPlugin.Window;
+using ItemTrackerPlugin.Page;
 
 namespace ItemTrackerPlugin.Tests;
 
@@ -13,8 +13,6 @@ public sealed class SettingsMessageTests
         {
             LogDir = @"E:\SC\LIVE",
             InceptionDate = new DateTimeOffset(2026, 10, 10, 0, 0, 0, TimeSpan.Zero),
-            OpenAtStartup = false,
-            Theme = WindowTheme.Dark,
         };
         var activity = new SettingsActivity(Refreshing: true, LogsNote: ("Saved.", false), NamesNote: ("offline", true));
 
@@ -26,9 +24,8 @@ public sealed class SettingsMessageTests
         Assert.Equal(@"E:\SC\LIVE", data["logDir"]!.GetValue<string>());
         Assert.Equal(@"C:\SC\LIVE", data["defaultLogDir"]!.GetValue<string>());
         Assert.Equal("2026-10-10", data["inceptionDate"]!.GetValue<string>());
-        Assert.False(data["openAtStartup"]!.GetValue<bool>());
-        Assert.Equal("dark", data["theme"]!.GetValue<string>());
-        Assert.Equal(["system", "light", "dark"], data["themes"]!.AsArray().Select(t => t!["value"]!.GetValue<string>()));
+        Assert.Null(data["openAtStartup"]);
+        Assert.Null(data["theme"]);
         Assert.Equal("2026-12-01T13:30:15Z", data["wiki"]!["items"]!.GetValue<string>());
         Assert.Null(data["wiki"]!["places"]);
         Assert.False(data["rebuilding"]!.GetValue<bool>());
@@ -76,9 +73,13 @@ public sealed class SettingsMessageTests
 
         Assert.Contains($"\"{SettingsMessage.Type}\"", main, StringComparison.Ordinal);
         Assert.Contains($"\"{SettingsMessage.FolderPickedType}\"", main, StringComparison.Ordinal);
+        Assert.Contains($"\"{PageMemory.Type}\"", main, StringComparison.Ordinal);
         Assert.Contains($"\"{ViewCommand.Type}\"", settings, StringComparison.Ordinal);
-        Assert.Contains("postMessage(message)", main, StringComparison.Ordinal);
-        foreach (var command in new[] { "saveLogSource", "setOpenAtStartup", "setTheme", "refreshWiki", "rescanLogs", "browseLogDir" })
+        // Through the SDK's bridge only: chrome.webview is the bridge's business, not the page's.
+        Assert.Contains("bridge.post(message)", main, StringComparison.Ordinal);
+        Assert.Contains("bridge.onMessage(", main, StringComparison.Ordinal);
+        Assert.DoesNotContain("chrome.webview", main, StringComparison.Ordinal);
+        foreach (var command in new[] { "saveLogSource", "refreshWiki", "rescanLogs", "browseLogDir", "remember" })
             Assert.Contains($"\"{command}\"", main, StringComparison.Ordinal);
 
         var data = JsonNode.Parse(SettingsMessage.From(new TrackerOptions { LogDir = "x" }, "x", null, null, SettingsActivity.Idle))!["data"]!;

@@ -1,31 +1,39 @@
-// Entry of the Item Tracker view. The plugin's own window (a WebView2) posts its data document to this
-// page, once it has loaded and again on every change, and the settings in effect beside it. The only
-// thing the page sends back is a request from its Settings tab (settings.js).
+// Entry of the Item Tracker view. OCRX shows this page inside its window (or a pop-out) and relays
+// messages between it and the plugin through the SDK's bridge, ocrx-page.js, loaded first by index.html.
+// The plugin posts its data document, once the page has opened and again on every change, the settings
+// in effect, and what the page asked it to remember. The page sends back requests from its Settings tab
+// (settings.js) and the place and dismissed reset notice it wants remembered: the page runs in a
+// sandboxed frame where browser storage throws, so the plugin keeps them.
 
 import { SETTINGS_TAB, renderView } from "./render.js";
 import { COMMAND_MESSAGE, refreshLogSource } from "./settings.js";
 
-// The window wraps the document as { type: "ocrx:view-data", data }. A bare document is taken as it
+// The plugin wraps the document as { type: "ocrx:view-data", data }. A bare document is taken as it
 // comes, which is what a plain test harness posts.
 const VIEW_DATA_MESSAGE = "ocrx:view-data";
-// The settings in effect, and the answer to the folder picker (Window/SettingsMessage.cs).
+// The settings in effect, and the answer to the folder picker (Page/SettingsMessage.cs).
 const SETTINGS_MESSAGE = "ocrx:view-settings";
 const FOLDER_PICKED_MESSAGE = "ocrx:folder-picked";
+// What the page asked the plugin to remember, sent back on every opening (Page/PageMemory.cs).
+const MEMORY_MESSAGE = "ocrx:view-memory";
 
 // The classes of the controls that get the focus back after a redraw; the first two keep their caret.
 const KEEP_FOCUS = [
-  "search", "settings-logdir", "picker-system", "picker-place", "settings-date", "settings-theme", "settings-open",
+  "search", "settings-logdir", "picker-system", "picker-place", "settings-date",
   "settings-browse", "settings-clear", "settings-last-reset", "settings-save", "settings-rescan", "settings-refresh",
 ];
 const KEEP_CARET = ["search", "settings-logdir"];
 // What "Save and rebuild" sends, each edited and followed on its own.
 const SOURCE_FIELDS = ["logDir", "inceptionDate"];
+// How long a save waits for the plugin's answer, or for its rebuild to start, before the page lets it go.
+const SAVE_ANSWER_WAIT = 10_000;
 
 /**
  * @param {Element} root where the view is built
  * @param {Document} doc the document to create nodes with
- * @param {{load: () => object|null, save: (kept: object) => void}} [memory] keeps the picked place between
- *   openings of the window; the view works the same without it
+ * @param {{load: () => object|null, save: (kept: object) => void}} [memory] keeps the picked place and the
+ *   dismissed reset notice between openings of the page; the view works the same without it. What it
+ *   loads at once is used at once; the plugin's copy arrives later as an "ocrx:view-memory" message
  * @param {(message: object) => void} [send] takes the Settings tab's requests to the plugin; without it
  *   the tab shows but asks for nothing
  */
@@ -36,7 +44,7 @@ export function createView(root, doc, memory, send) {
     query: "",
     selected: null,
     place: typeof kept.place === "string" ? kept.place : null,
-    // The quick filters hold across tabs and places, but not between openings of the window.
+    // The quick filters hold across tabs and places, but not between openings of the page.
     category: null,
     bought: false,
     // The character reset whose notice the player closed, by when it happened.
@@ -55,6 +63,19 @@ export function createView(root, doc, memory, send) {
   let lastRequest = Math.floor(Math.random() * 1_000_000_000);
 
   const ask = (command, fields = {}) => send?.({ type: COMMAND_MESSAGE, command, ...fields });
+  // The plugin answers every save it receives, but a save can be lost on its way (the relay drops a
+  // request sent while the plugin reconnects, or when its queue is full). With no answer and no rebuild
+  // running after SAVE_ANSWER_WAIT, the page lets the save go, so the button does not stay grey for good;
+  // the draft stays as typed, to save again.
+  const watchSave = (request) => {
+    const timer = setTimeout(() => {
+      if (saving?.request !== request) return;
+      if (settings?.rebuilding) return watchSave(request);
+      saving = null;
+      refreshLogSource(root, settings, shownDraft());
+    }, SAVE_ANSWER_WAIT);
+    timer?.unref?.();
+  };
   const shownDraft = () => ({ logDir: draft.logDir, inceptionDate: draft.inceptionDate, dirty: isDirty(), saving: saving !== null });
   // An edit changes the draft and the controls that follow it, in place: see refreshLogSource.
   const edit = (field, value) => {
@@ -85,12 +106,11 @@ export function createView(root, doc, memory, send) {
         if (saving) return;
         saving = { request: ++lastRequest, logDir: draft.logDir, inceptionDate: draft.inceptionDate };
         ask("saveLogSource", saving);
+        watchSave(saving.request);
         refreshLogSource(root, settings, shownDraft());
       },
       rescan: () => ask("rescanLogs"),
       refreshWiki: () => ask("refreshWiki"),
-      openAtStartup: (open) => ask("setOpenAtStartup", { value: open }),
-      theme: (value) => ask("setTheme", { value }),
     },
   };
 
@@ -125,9 +145,23 @@ export function createView(root, doc, memory, send) {
     if (position != null) again.setSelectionRange(position, position);
   }
 
+  // The plugin's copy of what was remembered. It arrives after the page has drawn, so it fills only what
+  // this opening has not chosen yet: a place picked in the meantime is newer.
+  function takeMemory(kept) {
+    if (kept === null || typeof kept !== "object") return;
+    let changed = false;
+    if (ui.place === null && typeof kept.place === "string") { ui.place = kept.place; changed = true; }
+    if (ui.resetSeen === null && typeof kept.resetSeen === "string") { ui.resetSeen = kept.resetSeen; changed = true; }
+    if (changed && ui.tab !== SETTINGS_TAB) drawKeepingFocus();
+  }
+
   return {
     ui,
     receive(message) {
+      if (message?.type === MEMORY_MESSAGE) {
+        takeMemory(message.data);
+        return;
+      }
       if (message?.type === SETTINGS_MESSAGE) {
         if (message.data === null || typeof message.data !== "object") return;
         takeSettings(message.data);
@@ -150,30 +184,23 @@ export function createView(root, doc, memory, send) {
   };
 }
 
-// Browser storage can be missing or refuse access (a cleared or locked profile): the view then just
-// opens where the player is, as on a first run.
-const MEMORY_KEY = "itemTracker.view";
-const browserMemory = {
-  load() {
+// The bridge (ocrx-page.js) is the only way in or out. Opened outside OCRX, as in a browser while
+// developing it, the bridge posts nothing and no message arrives, so the page waits for the tracker.
+if (typeof window !== "undefined" && typeof document !== "undefined" && window.ocrx) {
+  const bridge = window.ocrx;
+  const send = (message) => {
     try {
-      return JSON.parse(window.localStorage.getItem(MEMORY_KEY) ?? "null");
-    } catch {
-      return null;
+      bridge.post(message);
+    } catch (error) {
+      // Over the relay's size limit, which no request of this page comes near: drop it, keep the page.
+      console.error(error);
     }
-  },
-  save(kept) {
-    try {
-      window.localStorage.setItem(MEMORY_KEY, JSON.stringify(kept));
-    } catch {
-      // Nothing to do: the choice lasts for this opening only.
-    }
-  },
-};
-
-if (typeof window !== "undefined" && typeof document !== "undefined") {
-  const webview = window.chrome?.webview;
-  const view = createView(document.getElementById("app"), document, browserMemory, (message) => webview?.postMessage(message));
-  // Only the host can post here: chrome.webview carries the plugin's messages and nothing else.
-  webview?.addEventListener("message", (event) => view.receive(event.data));
+  };
+  const pluginMemory = {
+    load: () => null,
+    save: (kept) => send({ type: COMMAND_MESSAGE, command: "remember", place: kept.place ?? null, resetSeen: kept.resetSeen ?? null }),
+  };
+  const view = createView(document.getElementById("app"), document, pluginMemory, send);
   view.draw();
+  bridge.onMessage((message) => view.receive(message));
 }
