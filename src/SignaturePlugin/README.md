@@ -32,13 +32,17 @@ A few things worth knowing:
 
 ## Settings
 
-Two settings, both about the overlay. Change them from the plugin's settings in the engine. The change applies at once
-while the plugin is running; otherwise it is kept and applied the next time the plugin starts.
+Four settings: three about the overlay, one about what is read. On OCRX 3.0.0 and later, change them on the
+plugin's settings page, from its icon in the left bar of the OCRX window, where Size and Scan area are sliders.
+On an older engine, change them from the plugin's settings in the engine. The change applies at once while the
+plugin is running; otherwise it is kept and applied the next time the plugin starts.
 
 | Setting | Choices (as shown in the UI) | Default |
 | --- | --- | --- |
+| **Size** | 50 % to 100 % | 100 % |
 | **Theme** | Default, Star Citizen, Retro | Default |
 | **Position** | Top Left, Top Center, Top Right, Middle Left, Center, Middle Right, Bottom Left, Bottom Center, Bottom Right | Top Center |
+| **Scan area** | 100 % to 200 % | 100 % |
 
 **Theme** is the look of the overlay pill. Default is a plain dark pill whose colours and size can
 be tuned by hand; Star Citizen is a compact navy pill with a cyan outline; Retro is a square-cornered

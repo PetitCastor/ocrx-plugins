@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using Ocrx.Sdk;
+using Ocrx.Sdk.Forms;
 using SignaturePluginRois = global::SignaturePlugin.Rois;
 
 namespace SignaturePlugin;
@@ -81,11 +82,35 @@ public sealed class SignaturePlugin : IOcrxPlugin
     private double? _fovDegrees;
     private int _roiScale = RoiScales.Default;
 
-    public SignaturePlugin(SignatureTable? table = null) => _table = table ?? SignatureTable.LoadEmbedded();
+    // The settings page (OCRX 3.0.0 and later): the SDK's form, drawn from CurrentFields. The engine's
+    // panel and the form both apply through ApplyAsync, one at a time under _applyGate. The page pump
+    // hands messages over one at a time, and the form's edit callback has no services argument, so
+    // OnPageMessage leaves them here for it.
+    private readonly SettingsPage _settingsPage;
+    private readonly SemaphoreSlim _applyGate = new(1, 1);
+    private IPluginServices? _pageServices;
+    private SettingsValues? _values;
+
+    // The page applies on its own thread while the tick loop follows the FOV: the counter's inputs and
+    // its swap are taken under _counterGate, never across an await, and pushes run one at a time.
+    private readonly Lock _counterGate = new();
+    private readonly SemaphoreSlim _pushGate = new(1, 1);
+
+    // Set by an apply that rebuilt the overlay: the next matched reading is emitted even if unchanged,
+    // so the fresh overlay window is not left blank. A flag the tick consumes, rather than clearing
+    // _lastObservation from the applying thread, which the tick could overwrite straight after.
+    private int _redrawPending;
+
+    public SignaturePlugin(SignatureTable? table = null)
+    {
+        _table = table ?? SignatureTable.LoadEmbedded();
+        _settingsPage = new SettingsPage(CurrentFields, OnFormEditAsync);
+    }
 
     internal SignaturePlugin(SignatureTable? table, SignaturePluginConfig config, string configPath)
     {
         _table = table ?? SignatureTable.LoadEmbedded();
+        _settingsPage = new SettingsPage(CurrentFields, OnFormEditAsync);
         _config = config ?? throw new ArgumentNullException(nameof(config));
         _configPath = !string.IsNullOrWhiteSpace(configPath)
             ? configPath
@@ -94,9 +119,17 @@ public sealed class SignaturePlugin : IOcrxPlugin
         // The host subscribes Rois as it stands when the session opens, so the saved size must be in
         // it before then rather than waiting for the first push.
         _roiScale = RoiScales.Normalize(config.RoiScale);
+        _values = SettingsValues.From(config);
         SetCounter(BuildCounter());
     }
     public string Name => "SignaturePlugin";
+
+    /// <summary>
+    /// The settings page, shown by OCRX 3.0.0 and later from the plugin's icon in the left bar
+    /// (<c>view/index.html</c>, the SDK's settings form). An older engine ignores it and keeps showing
+    /// the same settings in its own panel.
+    /// </summary>
+    public bool HasPage => true;
     public IReadOnlyList<RoiSubscription> Rois => Volatile.Read(ref _rois);
 
     /// <summary>
@@ -138,8 +171,9 @@ public sealed class SignaturePlugin : IOcrxPlugin
     /// <summary>
     /// Moves the counter ROI when the user changed Star Citizen's FOV since the last check, and
     /// pushes <see cref="Rois"/> whenever the engine is not known to hold it. Runs on the tick loop
-    /// (and at connect), so it never races itself; <see cref="Rois"/> is swapped before the engine is
-    /// told, so a reconnect in between still subscribes the moved rect. A failed push is retried on
+    /// (and at connect); a scan-area edit from the page or the panel changes the same counter from another
+    /// thread, so the counter's inputs and its swap are taken under <c>_counterGate</c> and pushes run one
+    /// at a time. <see cref="Rois"/> is swapped before the engine is told, so a reconnect in between still subscribes the moved rect. A failed push is retried on
     /// the next tick instead of being forgotten until the next FOV change. Replay leaves the
     /// calibrated rect alone: recorded frames were captured at whatever FOV they were captured at.
     /// </summary>
@@ -150,11 +184,17 @@ public sealed class SignaturePlugin : IOcrxPlugin
 
         if (_fov.Poll())
         {
-            _fovDegrees = _fov.Current;
-            var counter = BuildCounter();
-            if (counter != Counter)
+            RoiSubscription counter;
+            bool moved;
+            lock (_counterGate)
             {
-                SetCounter(counter);
+                _fovDegrees = _fov.Current;
+                counter = BuildCounter();
+                moved = counter != Counter;
+                if (moved) SetCounter(counter);
+            }
+            if (moved)
+            {
                 services.Log(string.Create(CultureInfo.InvariantCulture,
                     $"Star Citizen FOV {_fov.Current:0.####}° (vertical) — counter ROI now ({counter.Rect.X},{counter.Rect.Y}) {counter.Rect.Width}x{counter.Rect.Height}, scale {counter.Scale:0.##}"));
             }
@@ -165,6 +205,19 @@ public sealed class SignaturePlugin : IOcrxPlugin
 
     /// <summary>Tells the engine about <see cref="Rois"/> when it is not known to hold them.</summary>
     private async Task PushPendingRoisAsync(IPluginServices services, CancellationToken ct)
+    {
+        await _pushGate.WaitAsync(ct);
+        try
+        {
+            await PushPendingRoisLockedAsync(services, ct);
+        }
+        finally
+        {
+            _pushGate.Release();
+        }
+    }
+
+    private async Task PushPendingRoisLockedAsync(IPluginServices services, CancellationToken ct)
     {
         var pending = Rois;
         if (ReferenceEquals(pending, _pushedRois))
@@ -199,109 +252,175 @@ public sealed class SignaturePlugin : IOcrxPlugin
         => Volatile.Write(ref _rois, ReferenceEquals(counter, SignaturePluginRois.Counter) ? SignaturePluginRois.All : [counter]);
 
     /// <summary>
-    /// Projects the overlay-theme setting the moment a Track session opens, so the engine's panel has
-    /// the current value before the first tick. A plugin built without a config (unit tests) has no
-    /// setting to project and stays silent. Then reads Star Citizen's FOV, so the counter rect is
-    /// zoomed right before the first tick of a live session.
+    /// Publishes the settings the moment a Track session opens, both ways an engine may show them: the
+    /// page's form (<see cref="SettingsPage"/>, OCRX 3.0.0 and later, kept as page state for a page that
+    /// opens later) and the SettingsSpec projection, which an engine older than 3.0.0 draws in its
+    /// Settings panel and which OCRX 3.0 still reads. A plugin built without a config (unit tests) has no
+    /// setting to publish and stays silent. Then reads Star Citizen's FOV, so the counter rect is zoomed
+    /// right before the first tick of a live session.
     /// </summary>
     public async Task OnConnectedAsync(IPluginServices services, CancellationToken ct)
     {
         // The host subscribed Rois as it stood when this session opened.
         _pushedRois = Rois;
         if (_config is not null)
+        {
             await services.PublishSettingsAsync(BuildSpec(_config), ct);
+            await PublishFormAsync(services, ct);
+        }
         await FollowFovAsync(services, ct);
     }
 
     /// <summary>
-    /// Applies a user's theme, position and/or size edit entirely inside this process: validate each value
-    /// against its own owner (<see cref="OverlayThemes"/>/<see cref="OverlayPositions"/>/<see cref="OverlayScales"/>), rebuild the
-    /// live overlay from a clean base, republish the effective spec, and only then persist — so a
-    /// failed rebuild leaves neither the running overlay nor config.json ahead of the other. The
-    /// engine is never asked to validate anything.
+    /// A message from the page: the settings form's own (an edit the user committed), handled by
+    /// <see cref="SettingsPage"/>, which checks it against the fields last published and calls
+    /// <see cref="OnFormEditAsync"/>. The page has nothing else to say, so anything else is dropped.
+    /// </summary>
+    public async Task OnPageMessage(string json, IPluginServices services, CancellationToken ct)
+    {
+        // The page pump hands messages over one at a time, so the edit callback below reads this.
+        _pageServices = services;
+        if (!await _settingsPage.HandleAsync(json, services, ct))
+            services.Log("SignaturePlugin: ignoring a message from the page that is not a settings edit.");
+    }
+
+    /// <summary>
+    /// The engine's Settings panel (an engine older than 3.0.0, or OCRX 3.0's own panel): applies a
+    /// theme, position, size and/or scan-area edit through <see cref="ApplyAsync"/>, then refreshes the
+    /// page's form so an open page shows the same values. A value the plugin refuses is logged and
+    /// changes nothing. The engine is never asked to validate anything.
     /// </summary>
     public async Task OnApplySettings(ApplySettings apply, IPluginServices services, CancellationToken ct)
     {
         if (_config is null || _configPath is null) return;
 
-        var themeEdit = apply.Values.FirstOrDefault(value =>
-            string.Equals(value.Id, OverlayThemeSettingId, StringComparison.Ordinal));
-        var positionEdit = apply.Values.FirstOrDefault(value =>
-            string.Equals(value.Id, PositionSettingId, StringComparison.Ordinal));
-        var scaleEdit = apply.Values.FirstOrDefault(value =>
-            string.Equals(value.Id, ScaleSettingId, StringComparison.Ordinal));
-        var roiScaleEdit = apply.Values.FirstOrDefault(value =>
-            string.Equals(value.Id, RoiScaleSettingId, StringComparison.Ordinal));
-        if (themeEdit is null && positionEdit is null && scaleEdit is null && roiScaleEdit is null)
+        string? Edit(string id) => apply.Values
+            .FirstOrDefault(value => string.Equals(value.Id, id, StringComparison.Ordinal))?.Value;
+
+        var edits = new SettingsEdits(Edit(OverlayThemeSettingId), Edit(PositionSettingId), Edit(ScaleSettingId), Edit(RoiScaleSettingId));
+        if (edits.IsEmpty)
             // None of the ids is one this plugin owns — the engine forwarded an edit that is not ours.
             // Nothing to do; never happens in practice but a no-op is the correct answer.
             return;
 
+        if (await ApplyAsync(edits, services, ct) is { } error)
+        {
+            services.Log($"SignaturePlugin: {error}");
+            return;
+        }
+        await PublishFormAsync(services, ct);
+    }
+
+    /// <summary>
+    /// One edit committed on the page's form. <see cref="SettingsPage"/> has already checked the field,
+    /// the value's type, a select's options and a slider's range; <see cref="ApplyAsync"/> checks the
+    /// rest exactly as for the panel. The answer refreshes the form from the values now in effect.
+    /// </summary>
+    private async Task<SettingsResult> OnFormEditAsync(SettingsEdit edit)
+    {
+        if (_config is null || _configPath is null || _pageServices is not { } services)
+            return SettingsResult.Fail("SignaturePlugin has no settings to change in this run.");
+
+        var text = edit.Value switch
+        {
+            string s => s,
+            int i => i.ToString(CultureInfo.InvariantCulture),
+            _ => null,
+        };
+        var edits = edit.FieldId switch
+        {
+            OverlayThemeSettingId => new SettingsEdits(text ?? "", null, null, null),
+            PositionSettingId => new SettingsEdits(null, text ?? "", null, null),
+            ScaleSettingId => new SettingsEdits(null, null, text ?? "", null),
+            RoiScaleSettingId => new SettingsEdits(null, null, null, text ?? ""),
+            _ => SettingsEdits.None,
+        };
+        if (edits.IsEmpty) return SettingsResult.Fail("This setting no longer exists.");
+
+        // Not the page message's token: a page closed mid-apply must not leave the overlay rebuilt while
+        // config.json and the panel still hold the old values.
+        if (await ApplyAsync(edits, services, CancellationToken.None) is { } error)
+        {
+            services.Log($"SignaturePlugin: {error}");
+            return SettingsResult.Fail("SignaturePlugin cannot use this value.");
+        }
+        return SettingsResult.Refresh(CurrentFields());
+    }
+
+    /// <summary>
+    /// Applies a theme, position, size and/or scan-area edit entirely inside this process, whether it came
+    /// from the engine's panel or the page's form: validate each value against its own owner
+    /// (<see cref="OverlayThemes"/>/<see cref="OverlayPositions"/>/<see cref="OverlayScales"/>/<see cref="RoiScales"/>),
+    /// rebuild the live overlay from a clean base, republish the effective spec, and only then persist —
+    /// so a failed rebuild leaves neither the running overlay nor config.json ahead of the other. One
+    /// apply at a time: the panel and the page reach this from different threads.
+    /// </summary>
+    /// <returns>Null when applied (or nothing changed); otherwise why the edit was refused, and nothing changed.</returns>
+    private async Task<string?> ApplyAsync(SettingsEdits edits, IPluginServices services, CancellationToken ct)
+    {
+        await _applyGate.WaitAsync(ct);
+        try
+        {
+            return await ApplyLockedAsync(edits, services, ct);
+        }
+        finally
+        {
+            _applyGate.Release();
+        }
+    }
+
+    private async Task<string?> ApplyLockedAsync(SettingsEdits edits, IPluginServices services, CancellationToken ct)
+    {
+        var config = _config!;
+        var configPath = _configPath!;
+
         // A blank value is a malformed edit, not a pick from the SELECT: reject it rather than let
         // Normalize silently read it as an intentional reset to the default. Every real choice the
-        // engine forwards is one of the option strings this plugin declared. A rejected edit aborts
-        // the whole apply rather than falling back to the other field alone — the id is ours but the
-        // value is the user's, and the plugin, not the engine, is what rejected it.
-        var theme = OverlayThemes.Normalize(_config.OverlayTheme);
-        if (themeEdit is not null)
+        // engine or the form forwards is one of the option strings this plugin declared. A rejected edit
+        // aborts the whole apply rather than falling back to the other fields alone — the id is ours but
+        // the value is the user's, and the plugin, not the engine, is what rejected it.
+        var theme = OverlayThemes.Normalize(config.OverlayTheme);
+        if (edits.Theme is { } themeEdit)
         {
-            if (string.IsNullOrWhiteSpace(themeEdit.Value) || !OverlayThemes.IsKnown(OverlayThemes.Normalize(themeEdit.Value)))
-            {
-                services.Log($"SignaturePlugin: ignoring unknown overlay theme '{themeEdit.Value}'.");
-                return;
-            }
-            theme = OverlayThemes.Normalize(themeEdit.Value);
+            if (string.IsNullOrWhiteSpace(themeEdit) || !OverlayThemes.IsKnown(OverlayThemes.Normalize(themeEdit)))
+                return $"ignoring unknown overlay theme '{themeEdit}'.";
+            theme = OverlayThemes.Normalize(themeEdit);
         }
 
-        var position = OverlayPositions.Normalize(_config.Position);
-        if (positionEdit is not null)
+        var position = OverlayPositions.Normalize(config.Position);
+        if (edits.Position is { } positionEdit)
         {
-            if (string.IsNullOrWhiteSpace(positionEdit.Value) || !OverlayPositions.IsKnown(OverlayPositions.Normalize(positionEdit.Value)))
-            {
-                services.Log($"SignaturePlugin: ignoring unknown overlay position '{positionEdit.Value}'.");
-                return;
-            }
-            position = OverlayPositions.Normalize(positionEdit.Value);
+            if (string.IsNullOrWhiteSpace(positionEdit) || !OverlayPositions.IsKnown(OverlayPositions.Normalize(positionEdit)))
+                return $"ignoring unknown overlay position '{positionEdit}'.";
+            position = OverlayPositions.Normalize(positionEdit);
         }
 
-        var scale = OverlayScales.Normalize(_config.OverlayScale);
-        if (scaleEdit is not null)
-        {
-            if (!OverlayScales.TryParse(scaleEdit.Value, out scale))
-            {
-                services.Log($"SignaturePlugin: ignoring unknown overlay size '{scaleEdit.Value}'.");
-                return;
-            }
-        }
+        var scale = OverlayScales.Normalize(config.OverlayScale);
+        if (edits.Scale is { } scaleEdit && !OverlayScales.TryParse(scaleEdit, out scale))
+            return $"ignoring unknown overlay size '{scaleEdit}'.";
 
-        var roiScale = RoiScales.Normalize(_config.RoiScale);
-        if (roiScaleEdit is not null)
-        {
-            if (!RoiScales.TryParse(roiScaleEdit.Value, out roiScale))
-            {
-                services.Log($"SignaturePlugin: ignoring unknown scan area size '{roiScaleEdit.Value}'.");
-                return;
-            }
-        }
+        var roiScale = RoiScales.Normalize(config.RoiScale);
+        if (edits.RoiScale is { } roiScaleEdit && !RoiScales.TryParse(roiScaleEdit, out roiScale))
+            return $"ignoring unknown scan area size '{roiScaleEdit}'.";
 
-        var themeChanged = !string.Equals(theme, OverlayThemes.Normalize(_config.OverlayTheme), StringComparison.Ordinal);
-        var positionChanged = !string.Equals(position, OverlayPositions.Normalize(_config.Position), StringComparison.Ordinal);
-        var scaleChanged = scale != OverlayScales.Normalize(_config.OverlayScale);
-        var roiScaleChanged = roiScale != RoiScales.Normalize(_config.RoiScale);
+        var themeChanged = !string.Equals(theme, OverlayThemes.Normalize(config.OverlayTheme), StringComparison.Ordinal);
+        var positionChanged = !string.Equals(position, OverlayPositions.Normalize(config.Position), StringComparison.Ordinal);
+        var scaleChanged = scale != OverlayScales.Normalize(config.OverlayScale);
+        var roiScaleChanged = roiScale != RoiScales.Normalize(config.RoiScale);
         if (!themeChanged && !positionChanged && !scaleChanged && !roiScaleChanged)
         {
             // Nothing actually changed — a same-value re-apply. Republish so the panel reflects the
             // current value, but do not rebuild — tearing down and re-drawing the overlay for a no-op
             // change would flicker it.
-            await services.PublishSettingsAsync(BuildSpec(_config), ct);
-            return;
+            await services.PublishSettingsAsync(BuildSpec(config), ct);
+            return null;
         }
 
-        // Apply both settings on a throwaway clone taken from the pristine base. _config's own Outputs
-        // stay the shipped default preset, so the next apply — including one that only touches the
-        // other field — always rebuilds from a clean overlay rather than from the last apply's mutated
+        // Apply every setting on a throwaway clone taken from the pristine base. _config's own Outputs
+        // stay the shipped default preset, so the next apply — including one that only touches another
+        // field — always rebuilds from a clean overlay rather than from the last apply's mutated
         // dimensions.
-        var edited = _config.CloneForSettings<SignaturePluginConfig>(_configPath);
+        var edited = config.CloneForSettings<SignaturePluginConfig>(configPath);
         edited.OverlayTheme = theme;
         edited.Position = position;
         edited.OverlayScale = scale;
@@ -327,7 +446,7 @@ public sealed class SignaturePlugin : IOcrxPlugin
             // new window would stay blank until the on-screen signature actually changed — the overlay
             // would look like it vanished for as long as the same ore sat on screen. Clearing the cache
             // forces the very next tick's reading through even if it is identical to the last one shown.
-            _lastObservation = null;
+            Volatile.Write(ref _redrawPending, 1);
         }
 
         await services.PublishSettingsAsync(BuildSpec(edited), ct);
@@ -336,16 +455,69 @@ public sealed class SignaturePlugin : IOcrxPlugin
         // never rebuilds anything. A failed push is retried by the tick loop like a FOV change's.
         if (roiScaleChanged)
         {
-            _roiScale = roiScale;
-            SetCounter(BuildCounter());
+            lock (_counterGate)
+            {
+                _roiScale = roiScale;
+                SetCounter(BuildCounter());
+            }
             await PushPendingRoisAsync(services, ct);
         }
 
-        _config.OverlayTheme = theme;
-        _config.Position = position;
-        _config.OverlayScale = scale;
-        _config.RoiScale = roiScale;
-        _config.Save(_configPath);
+        config.OverlayTheme = theme;
+        config.Position = position;
+        config.OverlayScale = scale;
+        config.RoiScale = roiScale;
+        config.Save(configPath);
+        Volatile.Write(ref _values, SettingsValues.From(config));
+        return null;
+    }
+
+    /// <summary>
+    /// Sends the page's form the values now in effect. An engine older than 3.0.0 has no page: the SDK
+    /// still writes the message on the session's stream (a <c>plugin_to_page</c> request), and such an
+    /// engine's request loop has no case for it, so it is dropped unread (engine v2.3.0's
+    /// <c>CaptureGrpcService</c>). A form that cannot be sent costs only the page's copy, so it is logged and the
+    /// panel's edit stands.
+    /// </summary>
+    private async Task PublishFormAsync(IPluginServices services, CancellationToken ct)
+    {
+        try
+        {
+            await _settingsPage.PublishAsync(services, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            services.Log($"SignaturePlugin: could not send the settings to the page: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// The page's form: the same four settings as <see cref="BuildSpec"/>, from the same option lists and
+    /// bounds, in the same two groups. Size and scan area are sliders (an int field with both a min and a
+    /// max) moving in whole percent, so every value a config may already hold is on the slider's grid.
+    /// </summary>
+    internal IReadOnlyList<FormField> CurrentFields()
+    {
+        if (Volatile.Read(ref _values) is not { } values) return [];
+        return
+        [
+            new GroupField("overlay", "Overlay",
+            [
+                new IntField(ScaleSettingId, "Size", values.Scale,
+                    Min: OverlayScales.Min, Max: OverlayScales.Max, Unit: "%",
+                    Description: "Shrinks the whole overlay, text included. Its position stays where it is."),
+                new SelectField(OverlayThemeSettingId, "Theme", values.Theme,
+                    [.. OverlayThemes.Options.Select(option => new SelectOption(option.Value, option.Label))]),
+                new SelectField(PositionSettingId, "Position", values.Position,
+                    [.. OverlayPositions.Options.Select(option => new SelectOption(option.Value, option.Label))]),
+            ]),
+            new GroupField("detection", "Detection",
+            [
+                new IntField(RoiScaleSettingId, "Scan area", values.RoiScale,
+                    Min: RoiScales.Min, Max: RoiScales.Max, Unit: "%",
+                    Description: "Enlarges the region read for the signature number. Raise it if the reading drops out while the badge is on screen."),
+            ]),
+        ];
     }
 
     /// <summary>
@@ -472,7 +644,8 @@ public sealed class SignaturePlugin : IOcrxPlugin
         var observation = JsonSerializer.Serialize(
             new SignatureEvent(match.Name, match.Kind, signature, match.Count, match.Delta, match.AlternateName, match.AlternateCount),
             JsonOptions);
-        if (!force && observation == _lastObservation) return;
+        var redraw = Interlocked.Exchange(ref _redrawPending, 0) == 1;
+        if (!force && !redraw && observation == _lastObservation) return;
 
         // Fields carry the same match as named strings so an overlay template can interpolate
         // {cluster} instead of falling back to RawText, which is the whole JSON blob. Formatted

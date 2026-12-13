@@ -1,0 +1,12 @@
+{
+  "tag": "v2.11.0-signature",
+  "channel": "stable",
+  "plugins": [
+    "SignaturePlugin"
+  ],
+  "notes": "SignaturePlugin 2.11.0 adds a settings page inside the OCRX window. The page needs OCRX engine v3.0.0 or later; on an older engine the same settings stay in the engine's plugin settings, and the overlay and scanning are unchanged. Built on Ocrx.Sdk 2.12.0.",
+  "changes": [
+    "Added: SignaturePlugin has its own settings page in the OCRX window, opened from its icon in the left bar. Size and Scan area are sliders.",
+    "Changed: The settings page needs OCRX 3.0.0 or later. On an older OCRX the settings stay where they were, in the engine's plugin settings."
+  ]
+}

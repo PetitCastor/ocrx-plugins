@@ -190,8 +190,11 @@ policy.
 `overlayScale` is a whole percentage, 50 to 100 (default 100; out-of-range values clamp), applied
 after the theme: width, height, font size, padding, corner radius, corner accents and border width
 scale together (a visible border never drops below 1 px). The anchor offsets do not scale, so the
-overlay keeps its place on screen. The engine's panel shows it as a slider, because the plugin
-declares it as an INT with both a min and a max.
+overlay keeps its place on screen. The settings page (OCRX 3.0.0 and later, the SDK's form in
+`view/index.html`, fed by `SettingsPage` from `SignaturePlugin.CurrentFields`) draws it as a slider in
+whole percent, an `IntField` with both a min and a max; the engine's older panel does the same with the
+INT field of the SettingsSpec projection. Both surfaces apply an edit through `ApplyAsync`, and each
+refreshes the other.
 
 ### Scan area (config.json)
 
