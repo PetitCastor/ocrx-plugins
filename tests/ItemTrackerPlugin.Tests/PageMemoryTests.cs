@@ -57,9 +57,10 @@ public sealed class PageMemoryTests : IDisposable
         {
             Directory.Delete(_root, recursive: true);
         }
-        catch (IOException)
+        catch (IOException ex)
         {
-            // Left under temp; harmless.
+            // Left under temp; harmless, but said.
+            Console.Error.WriteLine($"PageMemoryTests: left {_root} behind: {ex.Message}");
         }
     }
 }

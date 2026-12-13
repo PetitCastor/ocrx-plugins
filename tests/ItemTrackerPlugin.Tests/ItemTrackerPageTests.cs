@@ -257,9 +257,10 @@ public sealed class ItemTrackerPageTests : IDisposable
         {
             Directory.Delete(_root, recursive: true);
         }
-        catch (IOException)
+        catch (IOException ex)
         {
-            // A file still held is left under temp; harmless.
+            // A file still held is left under temp; harmless, but said.
+            Console.Error.WriteLine($"ItemTrackerPageTests: left {_root} behind: {ex.Message}");
         }
     }
 }

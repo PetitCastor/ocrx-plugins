@@ -585,18 +585,11 @@ public sealed class ItemTracker : IOcrxPlugin, IAsyncDisposable
         // First: a rebuild it started writes to the store the host is about to close.
         if (_settings is not null) await _settings.DisposeAsync();
         _feed?.Dispose();
-        // What was handed to the page before the store closes is written (or dropped) first.
+        // What was handed to the page before the store closes is written (or dropped) first. A write
+        // stuck on a pipe that is going away is not waited for past PageDrainWait: the page loses what
+        // was left, and the store closes. Drained never faults (PageChannel logs every failed write).
         if (_page is not null)
-        {
-            try
-            {
-                await _page.Drained.WaitAsync(PageDrainWait);
-            }
-            catch (TimeoutException)
-            {
-                // A write stuck on a pipe that is going away: the page loses what was left, the store closes.
-            }
-        }
+            await Task.WhenAny(_page.Drained, Task.Delay(PageDrainWait));
         if (_host is not null) await _host.DisposeAsync();
     }
 }
