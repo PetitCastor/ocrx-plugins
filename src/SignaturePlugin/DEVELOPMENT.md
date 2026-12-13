@@ -1,6 +1,6 @@
-# SignaturePlugin — development notes
+# Signature — development notes
 
-SignaturePlugin is a console process that declares screen regions (ROIs) and what to do with the
+Signature is a console process that declares screen regions (ROIs) and what to do with the
 OCR result each time a tick carrying them arrives. It never captures a frame, never runs OCR, and
 never speaks gRPC; `OcrxPluginHost` (from `Ocrx.Sdk`) owns connecting, subscribing, reconnecting,
 and shutdown.

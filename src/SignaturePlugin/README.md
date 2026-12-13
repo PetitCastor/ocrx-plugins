@@ -1,4 +1,4 @@
-# SignaturePlugin
+# Signature
 
 An [OCRX](https://ocrx.org) plugin for Star Citizen mining. It reads the **RS signature number**
 shown in scan mode and tells you, on screen, which ore cluster it is — `Ice x4`, `Bexalite x5`, and
@@ -7,10 +7,10 @@ do not have to look the number up.
 
 ## Using it
 
-1. Start the OCRX engine and install SignaturePlugin: right-click the tray icon, choose
-   **Show OCRX**, and click **Install** on SignaturePlugin in the **Plugins** list.
+1. Start the OCRX engine and install Signature: right-click the tray icon, choose
+   **Show OCRX**, and click **Install** on Signature in the **Plugins** list.
 2. Launch Star Citizen. The engine offers to capture it: accept the **Capture Star Citizen** offer,
-   which also starts the plugin. (Otherwise pick **Launch** for SignaturePlugin in the tray menu;
+   which also starts the plugin. (Otherwise pick **Launch** for Signature in the tray menu;
    the engine never starts a plugin on its own.)
 3. In game, open scan mode and point at a rock. The overlay appears as soon as the signature is
    read and disappears when the badge does.

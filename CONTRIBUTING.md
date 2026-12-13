@@ -17,13 +17,13 @@ values and pull requests are all welcome.
 
 Before opening an issue, search the existing issues and discussions, and read the plugin's
 troubleshooting section, for instance
-[SignaturePlugin's](src/SignaturePlugin/README.md#troubleshooting).
+[Signature's](src/SignaturePlugin/README.md#troubleshooting).
 
 ## Sharing what the plugin saw
 
 The plugins read text off the screen, so a screenshot of the moment something went wrong is usually
 the most useful thing you can attach. Give your resolution, display mode (windowed, borderless or
-fullscreen) and, for SignaturePlugin, your in-game FOV: all three change where the text is.
+fullscreen) and, for Signature, your in-game FOV: all three change where the text is.
 
 For logs, run `SignaturePlugin.exe --verbose` as its README describes, or attach Item Tracker's
 `tracker.log` from `%LOCALAPPDATA%\OCRX\ItemTracker`.
@@ -36,7 +36,7 @@ problem, and remove anything you do not want public before posting. Crop screens
 1. For anything larger than a small fix, start a discussion or open an issue first so we can agree
    on the approach.
 2. Fork the repository and create a branch from `master`.
-3. Build and test as described in the [README](README.md#4-run-and-test) and, for SignaturePlugin,
+3. Build and test as described in the [README](README.md#4-run-and-test) and, for Signature,
    its [development guide](src/SignaturePlugin/DEVELOPMENT.md). All tests must pass:
 
    ```powershell
@@ -46,7 +46,7 @@ problem, and remove anything you do not want public before posting. Crop screens
    The `Integration` tests replay recorded frames through a real OCRX engine and Windows OCR; CI
    runs them, so you can leave them out locally.
 4. Add tests for new behaviour. For a misread, the best test is the frame that caused it, added to
-   the replay corpus as SignaturePlugin's development guide describes.
+   the replay corpus as Signature's development guide describes.
 5. Open the pull request against `master`. Pull requests are squash-merged and use
    [Conventional Commits](https://www.conventionalcommits.org/) titles, for example
    `fix(signature): keep the overlay on a one-frame blank`.

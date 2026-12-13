@@ -9,7 +9,7 @@ owns the connection, subscription, reconnection, and shutdown lifecycle.
 
 | Plugin | Purpose |
 | --- | --- |
-| [SignaturePlugin](src/SignaturePlugin/README.md) | Star Citizen mining: interprets scan signatures as ore-cluster metadata. |
+| [Signature](src/SignaturePlugin/README.md) | Star Citizen mining: interprets scan signatures as ore-cluster metadata. |
 
 `src/MissionPlugin` and `src/RefineryPlugin` are frozen proofs of concept. They are deliberately
 outside `OcrxPlugins.slnx`: nothing builds, tests, or releases them, and they are expected to drift
@@ -176,5 +176,5 @@ Contributions are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## References
 
-- [SignaturePlugin](src/SignaturePlugin/README.md) — the current official plugin.
+- [Signature](src/SignaturePlugin/README.md) — the current official plugin.
 - [SDK plugin-authoring guide](https://github.com/PetitCastor/ocrx-sdk/blob/master/docs/PLUGIN-AUTHORING.md) — detailed SDK behavior and testing guidance.
