@@ -1,20 +1,19 @@
 using System.Text.Json.Nodes;
 using ItemTrackerPlugin.App;
 using ItemTrackerPlugin.Naming;
-using ItemTrackerPlugin.Window;
+using ItemTrackerPlugin.Page;
 
 namespace ItemTrackerPlugin.Tests;
 
-/// <summary>The window's Settings tab on the plugin's side, against a stub tracker.</summary>
-public sealed class WindowSettingsTests : IDisposable
+/// <summary>The page's Settings tab on the plugin's side, against a stub tracker.</summary>
+public sealed class PageSettingsTests : IDisposable
 {
     private const string DefaultLogDir = @"C:\SC\LIVE";
 
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), $"itrk-winsettings-{Guid.NewGuid():N}");
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), $"itrk-pagesettings-{Guid.NewGuid():N}");
     private readonly List<string> _posted = [];
     private readonly List<string> _logged = [];
     private readonly List<(string LogDir, DateOnly? Date)> _applied = [];
-    private readonly List<WindowTheme> _themes = [];
     private int _settingsChanged;
     private int _logSourceChanged;
 
@@ -25,7 +24,7 @@ public sealed class WindowSettingsTests : IDisposable
     private readonly List<string> _searched = [];
     private Func<string, CancellationToken, DateTimeOffset?> _findLastReset = (_, _) => null;
 
-    public WindowSettingsTests()
+    public PageSettingsTests()
     {
         Directory.CreateDirectory(_dir);
         _apply = (dir, date, _) =>
@@ -39,16 +38,15 @@ public sealed class WindowSettingsTests : IDisposable
 
     private TrackerOptions Options { get; } = new() { LogDir = @"E:\SC\LIVE" };
 
-    private WindowSettings Create(string? settingsPath = null) => new(
+    private PageSettings Create(string? settingsPath = null) => new(
         Options,
         settingsPath ?? SettingsPath,
-        new WindowSettingsBackend
+        new PageSettingsBackend
         {
             ApplyLogSource = (dir, date, ct) => _apply(dir, date, ct),
             Rescan = ct => _rescan(ct),
             RefreshWiki = ct => _refresh(ct),
             WikiTimes = () => (null, null),
-            ApplyTheme = _themes.Add,
             SettingsChanged = () => Interlocked.Increment(ref _settingsChanged),
             LogSourceChanged = () => Interlocked.Increment(ref _logSourceChanged),
             FindLastReset = (dir, ct) =>
@@ -255,73 +253,6 @@ public sealed class WindowSettingsTests : IDisposable
 
         Assert.Equal(1, rescans);
         Assert.Equal("The logs were read again.", Last["logsNote"]!["text"]!.GetValue<string>());
-    }
-
-    [Fact]
-    public async Task The_theme_is_saved_applied_and_told_to_the_panel()
-    {
-        await using var settings = Create();
-
-        await settings.Accept(new ViewCommand(ViewCommandKind.SetTheme, Theme: "light"));
-
-        Assert.Equal([WindowTheme.Light], _themes);
-        Assert.Equal(WindowTheme.Light, TrackerOptions.Load(SettingsPath).Theme);
-        Assert.Equal(1, _settingsChanged);
-        Assert.Equal("light", Last["theme"]!.GetValue<string>());
-    }
-
-    [Fact]
-    public async Task An_unknown_theme_changes_nothing()
-    {
-        await using var settings = Create();
-
-        await settings.Accept(new ViewCommand(ViewCommandKind.SetTheme, Theme: "purple"));
-
-        Assert.Empty(_themes);
-        Assert.Equal(0, _settingsChanged);
-        Assert.Equal("system", Last["theme"]!.GetValue<string>());
-    }
-
-    [Fact]
-    public async Task Open_at_startup_is_saved_and_told_to_the_panel()
-    {
-        await using var settings = Create();
-
-        await settings.Accept(new ViewCommand(ViewCommandKind.SetOpenAtStartup, Open: false));
-
-        Assert.False(TrackerOptions.Load(SettingsPath).OpenAtStartup);
-        Assert.False(Last["openAtStartup"]!.GetValue<bool>());
-        Assert.Equal(1, _settingsChanged);
-    }
-
-    // A null character makes the save throw ArgumentException, which is neither of the IO failures the
-    // handlers used to expect: the page must still hear back what is in effect.
-    private string UnwritableSettingsPath => Path.Combine(_dir, "bad\0settings.json");
-
-    [Fact]
-    public async Task Open_at_startup_that_cannot_be_saved_in_any_way_still_tells_the_page()
-    {
-        await using var settings = Create(UnwritableSettingsPath);
-        var before = _posted.Count;
-
-        await settings.Accept(new ViewCommand(ViewCommandKind.SetOpenAtStartup, Open: false));
-
-        Assert.True(_posted.Count > before, "the page is told what is in effect");
-        Assert.True(Last["openAtStartup"]!.GetValue<bool>(), "the value kept, not the one asked for");
-        Assert.Contains(_logged, m => m.Contains("could not save open at startup", StringComparison.Ordinal));
-        Assert.Equal(0, _settingsChanged);
-    }
-
-    [Fact]
-    public async Task A_theme_that_cannot_be_saved_in_any_way_is_still_applied_for_this_run()
-    {
-        await using var settings = Create(UnwritableSettingsPath);
-
-        await settings.Accept(new ViewCommand(ViewCommandKind.SetTheme, Theme: "dark"));
-
-        Assert.Equal([WindowTheme.Dark], _themes);
-        Assert.Equal("dark", Last["theme"]!.GetValue<string>());
-        Assert.Contains(_logged, m => m.Contains("could not save the window theme", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -537,7 +468,7 @@ public sealed class WindowSettingsTests : IDisposable
         catch (IOException ex)
         {
             // A leftover under the temp folder is harmless; say so rather than fail the run.
-            Console.Error.WriteLine($"WindowSettingsTests: left {_dir} behind: {ex.Message}");
+            Console.Error.WriteLine($"PageSettingsTests: left {_dir} behind: {ex.Message}");
         }
     }
 }

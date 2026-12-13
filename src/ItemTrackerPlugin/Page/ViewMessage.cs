@@ -2,12 +2,13 @@ using System.Text.Json.Nodes;
 using ItemTrackerPlugin.App;
 using ItemTrackerPlugin.ViewData;
 
-namespace ItemTrackerPlugin.Window;
+namespace ItemTrackerPlugin.Page;
 
 /// <summary>
-/// What the window's page receives: the view document wrapped as <c>{ "type": "ocrx:view-data",
-/// "data": ... }</c>, the shape <c>view/main.js</c> reads. It goes in-process to the WebView, so
-/// there is no file and no size limit; every move kept per item is sent.
+/// What the page receives: the view document wrapped as <c>{ "type": "ocrx:view-data",
+/// "data": ... }</c>, the shape <c>view/main.js</c> reads. It goes to the page through the engine's
+/// relay, which caps one message at <see cref="Ocrx.Sdk.PluginPage.MaxMessageBytes"/> (1 MiB); every
+/// move kept per item is sent, since the whole history of a real install measured 129 KB (2026-12-12).
 /// </summary>
 internal static class ViewMessage
 {

@@ -123,7 +123,7 @@ public sealed class LogWatchService(
         Wake();
     }
 
-    /// <summary>Nudges the service to ingest now — used by the tray's "Rescan" command.</summary>
+    /// <summary>Nudges the service to ingest now — used by the Settings tab's "Rescan" action.</summary>
     public void RequestScan()
     {
         Interlocked.Exchange(ref _manualPending, 1);
@@ -232,8 +232,8 @@ public sealed class LogWatchService(
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
         // Everything before the first await runs inline on the host's startup thread, and
-        // the first pass is a full backfill over every rotated log. Without this the tray
-        // icon, Kestrel and the browser launch all wait on it.
+        // the first pass is a full backfill over every rotated log. Without this the plugin's
+        // start-up waits on it.
         await Task.Yield();
 
         Ingest(IngestTrigger.Startup, ct);

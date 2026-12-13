@@ -8,7 +8,7 @@ namespace ItemTrackerPlugin.App;
 
 /// <summary>
 /// The standalone tracker's ingest stack — store, settings, wiki names, snapshot, log watcher —
-/// wired the way its tray host wired them, minus the UI. Everything it writes lives under one data
+/// wired the way the standalone app wired them, minus its UI. Everything it writes lives under one data
 /// root: the real one, or a throwaway one for a replay, which is deleted on dispose.
 /// </summary>
 internal sealed class TrackerHost : IAsyncDisposable
@@ -20,7 +20,7 @@ internal sealed class TrackerHost : IAsyncDisposable
     private readonly HttpClient _wiki;
     private readonly bool _throwaway;
 
-    private TrackerHost(string dataRoot, bool throwaway)
+    private TrackerHost(string dataRoot, bool throwaway, bool import)
     {
         DataRoot = dataRoot;
         _throwaway = throwaway;
@@ -31,7 +31,7 @@ internal sealed class TrackerHost : IAsyncDisposable
             .AddProvider(new FileLoggerProvider(Path.Combine(dataRoot, "tracker.log"))));
         var log = _loggers.CreateLogger<TrackerHost>();
 
-        if (!throwaway && StandaloneImport.Run(StandaloneImport.DefaultSourceDir, dataRoot))
+        if (import && StandaloneImport.Run(StandaloneImport.DefaultSourceDir, dataRoot))
             log.LogInformation("Imported the standalone tracker's store from {Dir}", StandaloneImport.DefaultSourceDir);
 
         Options = TrackerOptions.Load(SettingsPath);
@@ -61,9 +61,19 @@ internal sealed class TrackerHost : IAsyncDisposable
     /// Builds the stack and starts following the logs. A replay gets a throwaway root under the temp
     /// folder: a corpus run must never touch the real ledger, nor import into it.
     /// </summary>
-    public static async Task<TrackerHost> StartAsync(bool replay, CancellationToken ct)
+    public static Task<TrackerHost> StartAsync(bool replay, CancellationToken ct) =>
+        StartAsync(DataRootFor(replay), throwaway: replay, import: !replay, ct);
+
+    /// <summary>
+    /// The stack over a given root, for tests: a throwaway one is deleted on dispose, and nothing is
+    /// imported from the standalone tracker's folder.
+    /// </summary>
+    internal static Task<TrackerHost> StartAsync(string dataRoot, bool throwaway, CancellationToken ct) =>
+        StartAsync(dataRoot, throwaway, import: false, ct);
+
+    private static async Task<TrackerHost> StartAsync(string dataRoot, bool throwaway, bool import, CancellationToken ct)
     {
-        var host = new TrackerHost(DataRootFor(replay), throwaway: replay);
+        var host = new TrackerHost(dataRoot, throwaway, import);
         await host.Watcher.StartAsync(ct);
         return host;
     }
@@ -72,7 +82,7 @@ internal sealed class TrackerHost : IAsyncDisposable
         ? Path.Combine(Path.GetTempPath(), $"ItemTracker-replay-{Guid.NewGuid():N}")
         : Path.GetDirectoryName(TrackerDb.DefaultPath)!;
 
-    /// <summary>Stops the watcher after the pass in flight, as the tray app did on exit.</summary>
+    /// <summary>Stops the watcher after the pass in flight, as the standalone app did on exit.</summary>
     public async ValueTask DisposeAsync()
     {
         await Watcher.StopAsync(CancellationToken.None);
