@@ -22,7 +22,8 @@ internal static class OverlayScales
     /// <summary>
     /// Scales the overlay's own geometry. The anchor offsets are left alone: they place the pill on
     /// screen, and a smaller pill should stay where the user put it rather than creep off its edge.
-    /// Runs after the theme, so it scales the themed dimensions, never the on-disk base.
+    /// Runs after the font, shape and colours (see <see cref="OverlayStyle"/>), so it scales the styled
+    /// dimensions, never the on-disk base.
     /// </summary>
     public static void Apply(SignaturePluginConfig config)
     {
@@ -31,10 +32,7 @@ internal static class OverlayScales
         var percent = Normalize(config.OverlayScale);
         if (percent == Default) return;
 
-        var overlay = config.Outputs
-            .FirstOrDefault(output => string.Equals(output.Type, "overlay", StringComparison.OrdinalIgnoreCase))
-            ?.Overlay;
-        if (overlay is null) return;
+        if (OverlayOutput.Find(config) is not { } overlay) return;
 
         var factor = percent / 100.0;
         overlay.Width = Shrink(overlay.Width, factor, floor: 1);

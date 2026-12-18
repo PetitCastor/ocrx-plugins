@@ -46,12 +46,15 @@ public sealed class SignaturePlugin : IOcrxPlugin
     private const int ReconnectClearAttempt = 4;
 
     /// <summary>
-    /// The opaque ids SignaturePlugin gives its projected settings — the overlay theme, position and size.
-    /// The engine forwards each back untouched on a user edit and never learns what either means,
-    /// which is exactly why they can live entirely inside this plugin with no engine-side manifest or
-    /// version gate.
+    /// The opaque ids SignaturePlugin gives its projected settings — the overlay's shape, font, colours,
+    /// opacity, position and size, and the scan area. The engine forwards each back untouched on a user
+    /// edit and never learns what any means, which is exactly why they can live entirely inside this
+    /// plugin with no engine-side manifest or version gate.
     /// </summary>
-    private const string OverlayThemeSettingId = "overlayTheme";
+    private const string ShapeSettingId = "overlayShape";
+    private const string FontSettingId = "overlayFont";
+    private const string ColorSettingId = "overlayColor";
+    private const string OpacitySettingId = "overlayOpacity";
     private const string PositionSettingId = "position";
     private const string ScaleSettingId = "overlayScale";
     private const string RoiScaleSettingId = "roiScale";
@@ -61,7 +64,7 @@ public sealed class SignaturePlugin : IOcrxPlugin
     private readonly SignatureAbsenceDebouncer _absence = new();
     private readonly SignatureConsensus _consensus = new();
 
-    // The pristine base config and its path, held so a live theme switch can rebuild the overlay from
+    // The pristine base config and its path, held so a live settings change can rebuild the overlay from
     // a clean base every time (see OnApplySettings). Null only in unit tests that exercise ticks
     // without wiring settings; production always supplies both through Program.cs.
     private readonly SignaturePluginConfig? _config;
@@ -285,8 +288,8 @@ public sealed class SignaturePlugin : IOcrxPlugin
     }
 
     /// <summary>
-    /// The engine's Settings panel (an engine older than 3.0.0, or OCRX 3.0's own panel): applies a
-    /// theme, position, size and/or scan-area edit through <see cref="ApplyAsync"/>, then refreshes the
+    /// The engine's Settings panel (an engine older than 3.0.0, or OCRX 3.0's own panel): applies an
+    /// overlay or scan-area edit through <see cref="ApplyAsync"/>, then refreshes the
     /// page's form so an open page shows the same values. A value the plugin refuses is logged and
     /// changes nothing. The engine is never asked to validate anything.
     /// </summary>
@@ -297,10 +300,13 @@ public sealed class SignaturePlugin : IOcrxPlugin
         string? Edit(string id) => apply.Values
             .FirstOrDefault(value => string.Equals(value.Id, id, StringComparison.Ordinal))?.Value;
 
-        var edits = new SettingsEdits(Edit(OverlayThemeSettingId), Edit(PositionSettingId), Edit(ScaleSettingId), Edit(RoiScaleSettingId));
+        var edits = new SettingsEdits(
+            Shape: Edit(ShapeSettingId), Font: Edit(FontSettingId), Color: Edit(ColorSettingId),
+            Opacity: Edit(OpacitySettingId), Position: Edit(PositionSettingId), Scale: Edit(ScaleSettingId),
+            RoiScale: Edit(RoiScaleSettingId));
         if (edits.IsEmpty)
-            // None of the ids is one this plugin owns — the engine forwarded an edit that is not ours.
-            // Nothing to do; never happens in practice but a no-op is the correct answer.
+            // None of the ids is one this plugin owns — the engine forwarded an edit that is not ours,
+            // or the retired overlayTheme from a panel drawn before the update. Nothing to do.
             return;
 
         if (await ApplyAsync(edits, services, ct) is { } error)
@@ -327,12 +333,16 @@ public sealed class SignaturePlugin : IOcrxPlugin
             int i => i.ToString(CultureInfo.InvariantCulture),
             _ => null,
         };
+        text ??= "";
         var edits = edit.FieldId switch
         {
-            OverlayThemeSettingId => new SettingsEdits(text ?? "", null, null, null),
-            PositionSettingId => new SettingsEdits(null, text ?? "", null, null),
-            ScaleSettingId => new SettingsEdits(null, null, text ?? "", null),
-            RoiScaleSettingId => new SettingsEdits(null, null, null, text ?? ""),
+            ShapeSettingId => new SettingsEdits(Shape: text),
+            FontSettingId => new SettingsEdits(Font: text),
+            ColorSettingId => new SettingsEdits(Color: text),
+            OpacitySettingId => new SettingsEdits(Opacity: text),
+            PositionSettingId => new SettingsEdits(Position: text),
+            ScaleSettingId => new SettingsEdits(Scale: text),
+            RoiScaleSettingId => new SettingsEdits(RoiScale: text),
             _ => SettingsEdits.None,
         };
         if (edits.IsEmpty) return SettingsResult.Fail("This setting no longer exists.");
@@ -348,9 +358,9 @@ public sealed class SignaturePlugin : IOcrxPlugin
     }
 
     /// <summary>
-    /// Applies a theme, position, size and/or scan-area edit entirely inside this process, whether it came
-    /// from the engine's panel or the page's form: validate each value against its own owner
-    /// (<see cref="OverlayThemes"/>/<see cref="OverlayPositions"/>/<see cref="OverlayScales"/>/<see cref="RoiScales"/>),
+    /// Applies an overlay and/or scan-area edit entirely inside this process, whether it came from the
+    /// engine's panel or the page's form: validate each value against its own owner (the
+    /// <c>Overlay*</c> classes and <see cref="RoiScales"/>),
     /// rebuild the live overlay from a clean base, republish the effective spec, and only then persist —
     /// so a failed rebuild leaves neither the running overlay nor config.json ahead of the other. One
     /// apply at a time: the panel and the page reach this from different threads.
@@ -374,40 +384,31 @@ public sealed class SignaturePlugin : IOcrxPlugin
         var config = _config!;
         var configPath = _configPath!;
 
-        // A blank value is a malformed edit, not a pick from the SELECT: reject it rather than let
-        // Normalize silently read it as an intentional reset to the default. Every real choice the
-        // engine or the form forwards is one of the option strings this plugin declared. A rejected edit
-        // aborts the whole apply rather than falling back to the other fields alone — the id is ours but
-        // the value is the user's, and the plugin, not the engine, is what rejected it.
-        var theme = OverlayThemes.Normalize(config.OverlayTheme);
-        if (edits.Theme is { } themeEdit)
-        {
-            if (string.IsNullOrWhiteSpace(themeEdit) || !OverlayThemes.IsKnown(OverlayThemes.Normalize(themeEdit)))
-                return $"ignoring unknown overlay theme '{themeEdit}'.";
-            theme = OverlayThemes.Normalize(themeEdit);
-        }
+        var current = SettingsValues.From(config);
 
-        var position = OverlayPositions.Normalize(config.Position);
-        if (edits.Position is { } positionEdit)
-        {
-            if (string.IsNullOrWhiteSpace(positionEdit) || !OverlayPositions.IsKnown(OverlayPositions.Normalize(positionEdit)))
-                return $"ignoring unknown overlay position '{positionEdit}'.";
-            position = OverlayPositions.Normalize(positionEdit);
-        }
+        if (!TryPick(edits.Shape, current.Shape, OverlayShapes.Normalize, OverlayShapes.IsKnown, out var shape))
+            return $"ignoring unknown overlay shape '{edits.Shape}'.";
+        if (!TryPick(edits.Font, current.Font, OverlayFonts.Normalize, OverlayFonts.IsKnown, out var font))
+            return $"ignoring unknown overlay font '{edits.Font}'.";
+        if (!TryPick(edits.Color, current.Color, OverlayColors.Normalize, OverlayColors.IsKnown, out var color))
+            return $"ignoring unknown overlay colour '{edits.Color}'.";
+        if (!TryPick(edits.Position, current.Position, OverlayPositions.Normalize, OverlayPositions.IsKnown, out var position))
+            return $"ignoring unknown overlay position '{edits.Position}'.";
 
-        var scale = OverlayScales.Normalize(config.OverlayScale);
+        var opacity = current.Opacity;
+        if (edits.Opacity is { } opacityEdit && !OverlayOpacities.TryParse(opacityEdit, out opacity))
+            return $"ignoring unknown overlay opacity '{opacityEdit}'.";
+
+        var scale = current.Scale;
         if (edits.Scale is { } scaleEdit && !OverlayScales.TryParse(scaleEdit, out scale))
             return $"ignoring unknown overlay size '{scaleEdit}'.";
 
-        var roiScale = RoiScales.Normalize(config.RoiScale);
+        var roiScale = current.RoiScale;
         if (edits.RoiScale is { } roiScaleEdit && !RoiScales.TryParse(roiScaleEdit, out roiScale))
             return $"ignoring unknown scan area size '{roiScaleEdit}'.";
 
-        var themeChanged = !string.Equals(theme, OverlayThemes.Normalize(config.OverlayTheme), StringComparison.Ordinal);
-        var positionChanged = !string.Equals(position, OverlayPositions.Normalize(config.Position), StringComparison.Ordinal);
-        var scaleChanged = scale != OverlayScales.Normalize(config.OverlayScale);
-        var roiScaleChanged = roiScale != RoiScales.Normalize(config.RoiScale);
-        if (!themeChanged && !positionChanged && !scaleChanged && !roiScaleChanged)
+        var next = new SettingsValues(shape, font, color, opacity, position, scale, roiScale);
+        if (next == current)
         {
             // Nothing actually changed — a same-value re-apply. Republish so the panel reflects the
             // current value, but do not rebuild — tearing down and re-drawing the overlay for a no-op
@@ -416,18 +417,17 @@ public sealed class SignaturePlugin : IOcrxPlugin
             return null;
         }
 
+        // Every setting but the scan area restyles the overlay; the scan area only moves the crop.
+        var overlayChanged = next with { RoiScale = current.RoiScale } != current;
+        var roiScaleChanged = roiScale != current.RoiScale;
+
         // Apply every setting on a throwaway clone taken from the pristine base. _config's own Outputs
         // stay the shipped default preset, so the next apply — including one that only touches another
         // field — always rebuilds from a clean overlay rather than from the last apply's mutated
         // dimensions.
         var edited = config.CloneForSettings<SignaturePluginConfig>(configPath);
-        edited.OverlayTheme = theme;
-        edited.Position = position;
-        edited.OverlayScale = scale;
-        edited.RoiScale = roiScale;
-        OverlayThemes.Apply(edited);
-        OverlayScales.Apply(edited);
-        OverlayPositions.Apply(edited);
+        Store(edited, next);
+        OverlayStyle.Apply(edited);
 
         // Rebuild and republish against the edited clone *before* committing anything to _config, so a
         // failure in either call leaves _config's in-memory values and the on-disk file agreeing on the
@@ -437,7 +437,7 @@ public sealed class SignaturePlugin : IOcrxPlugin
         // on the next apply — _config is still the old values, so a change branch fires again — and
         // undoing it would mean a rollback inside the host's rebuild, which is not worth it for a
         // window this narrow.
-        if (themeChanged || positionChanged || scaleChanged)
+        if (overlayChanged)
         {
             await services.RebuildOutputsAsync(edited, ct);
 
@@ -463,13 +463,38 @@ public sealed class SignaturePlugin : IOcrxPlugin
             await PushPendingRoisAsync(services, ct);
         }
 
-        config.OverlayTheme = theme;
-        config.Position = position;
-        config.OverlayScale = scale;
-        config.RoiScale = roiScale;
+        Store(config, next);
         config.Save(configPath);
         Volatile.Write(ref _values, SettingsValues.From(config));
         return null;
+    }
+
+    /// <summary>
+    /// The value a select edit leaves in effect: <paramref name="current"/> when the setting was not
+    /// edited, else the edit in canonical form. False for a blank or unknown value — a blank is a
+    /// malformed edit, not a pick from the SELECT, and must not be read as a reset to the default.
+    /// Every real choice the engine or the form forwards is one of the option strings this plugin
+    /// declared, so a refused value aborts the whole apply rather than falling back to the others.
+    /// </summary>
+    private static bool TryPick(string? edit, string current, Func<string?, string> normalize,
+        Func<string, bool> isKnown, out string value)
+    {
+        value = current;
+        if (edit is null) return true;
+        if (string.IsNullOrWhiteSpace(edit) || !isKnown(normalize(edit))) return false;
+        value = normalize(edit);
+        return true;
+    }
+
+    private static void Store(SignaturePluginConfig config, SettingsValues values)
+    {
+        config.OverlayShape = values.Shape;
+        config.OverlayFont = values.Font;
+        config.OverlayColor = values.Color;
+        config.OverlayOpacity = values.Opacity;
+        config.Position = values.Position;
+        config.OverlayScale = values.Scale;
+        config.RoiScale = values.RoiScale;
     }
 
     /// <summary>
@@ -492,9 +517,9 @@ public sealed class SignaturePlugin : IOcrxPlugin
     }
 
     /// <summary>
-    /// The page's form: the same four settings as <see cref="BuildSpec"/>, from the same option lists and
-    /// bounds, in the same two groups. Size and scan area are sliders (an int field with both a min and a
-    /// max) moving in whole percent, so every value a config may already hold is on the slider's grid.
+    /// The page's form: the same settings as <see cref="BuildSpec"/>, from the same option lists and
+    /// bounds, in the same two groups. Size, opacity and scan area are sliders (an int field with both a
+    /// min and a max) moving in whole percent, so every value a config may already hold is on the grid.
     /// </summary>
     internal IReadOnlyList<FormField> CurrentFields()
     {
@@ -503,13 +528,16 @@ public sealed class SignaturePlugin : IOcrxPlugin
         [
             new GroupField("overlay", "Overlay",
             [
+                new SelectField(ShapeSettingId, "Shape", values.Shape, Options(OverlayShapes.Options)),
+                new SelectField(FontSettingId, "Font", values.Font, Options(OverlayFonts.Options)),
+                new SelectField(ColorSettingId, "Colours", values.Color, Options(OverlayColors.Options)),
                 new IntField(ScaleSettingId, "Size", values.Scale,
                     Min: OverlayScales.Min, Max: OverlayScales.Max, Unit: "%",
                     Description: "Shrinks the whole overlay, text included. Its position stays where it is."),
-                new SelectField(OverlayThemeSettingId, "Theme", values.Theme,
-                    [.. OverlayThemes.Options.Select(option => new SelectOption(option.Value, option.Label))]),
-                new SelectField(PositionSettingId, "Position", values.Position,
-                    [.. OverlayPositions.Options.Select(option => new SelectOption(option.Value, option.Label))]),
+                new IntField(OpacitySettingId, "Opacity", values.Opacity,
+                    Min: OverlayOpacities.Min, Max: OverlayOpacities.Max, Unit: "%",
+                    Description: "How solid the background is. The text always stays fully visible."),
+                new SelectField(PositionSettingId, "Position", values.Position, Options(OverlayPositions.Options)),
             ]),
             new GroupField("detection", "Detection",
             [
@@ -518,48 +546,37 @@ public sealed class SignaturePlugin : IOcrxPlugin
                     Description: "Enlarges the region read for the signature number. Raise it if the reading drops out while the badge is on screen."),
             ]),
         ];
+
+        static IReadOnlyList<SelectOption> Options(IReadOnlyList<SettingsOption> options) =>
+            [.. options.Select(option => new SelectOption(option.Value, option.Label))];
     }
 
     /// <summary>
-    /// Builds the effective spec: the size slider first, under the Overlay heading, then two SELECT fields whose options come straight from
-    /// <see cref="OverlayThemes.Options"/>/<see cref="OverlayPositions.Options"/> so they cannot drift
-    /// from what can actually be applied, and whose values are the config's current theme and position
-    /// in canonical form, plus the size as an INT bounded by <see cref="OverlayScales"/> (which the
-    /// engine draws as a slider).
+    /// Builds the effective spec, in the page form's order: the SELECT fields take their options straight
+    /// from each setting's own <c>Options</c> list so they cannot drift from what can actually be applied,
+    /// and every value is the config's current one in canonical form; size, opacity and scan area are
+    /// INTs bounded by their owners (which the engine draws as sliders).
     /// </summary>
-    private static SettingsSpec BuildSpec(SignaturePluginConfig config) =>
-        new([
-            new SettingsField(
-                Id: ScaleSettingId,
-                Label: "Size (%)",
-                Type: SettingsFieldType.Int,
-                Value: OverlayScales.Normalize(config.OverlayScale).ToString(CultureInfo.InvariantCulture),
-                Min: OverlayScales.Min,
-                Max: OverlayScales.Max,
-                Group: "Overlay"),
-            new SettingsField(
-                Id: OverlayThemeSettingId,
-                Label: "Theme",
-                Type: SettingsFieldType.Select,
-                Value: OverlayThemes.Normalize(config.OverlayTheme),
-                Options: OverlayThemes.Options,
-                Group: "Overlay"),
-            new SettingsField(
-                Id: PositionSettingId,
-                Label: "Position",
-                Type: SettingsFieldType.Select,
-                Value: OverlayPositions.Normalize(config.Position),
-                Options: OverlayPositions.Options,
-                Group: "Overlay"),
-            new SettingsField(
-                Id: RoiScaleSettingId,
-                Label: "Scan area (%)",
-                Type: SettingsFieldType.Int,
-                Value: RoiScales.Normalize(config.RoiScale).ToString(CultureInfo.InvariantCulture),
-                Min: RoiScales.Min,
-                Max: RoiScales.Max,
-                Group: "Detection"),
+    private static SettingsSpec BuildSpec(SignaturePluginConfig config)
+    {
+        var values = SettingsValues.From(config);
+        return new([
+            Select(ShapeSettingId, "Shape", values.Shape, OverlayShapes.Options, "Overlay"),
+            Select(FontSettingId, "Font", values.Font, OverlayFonts.Options, "Overlay"),
+            Select(ColorSettingId, "Colours", values.Color, OverlayColors.Options, "Overlay"),
+            Percent(ScaleSettingId, "Size (%)", values.Scale, OverlayScales.Min, OverlayScales.Max, "Overlay"),
+            Percent(OpacitySettingId, "Opacity (%)", values.Opacity, OverlayOpacities.Min, OverlayOpacities.Max, "Overlay"),
+            Select(PositionSettingId, "Position", values.Position, OverlayPositions.Options, "Overlay"),
+            Percent(RoiScaleSettingId, "Scan area (%)", values.RoiScale, RoiScales.Min, RoiScales.Max, "Detection"),
         ]);
+
+        static SettingsField Select(string id, string label, string value, IReadOnlyList<SettingsOption> options, string group) =>
+            new(Id: id, Label: label, Type: SettingsFieldType.Select, Value: value, Options: options, Group: group);
+
+        static SettingsField Percent(string id, string label, int value, int min, int max, string group) =>
+            new(Id: id, Label: label, Type: SettingsFieldType.Int,
+                Value: value.ToString(CultureInfo.InvariantCulture), Min: min, Max: max, Group: group);
+    }
 
     public void OnSessionEvent(SessionEvent evt)
     {

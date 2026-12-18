@@ -165,30 +165,45 @@ whatever the crop is yielding — otherwise a rect that has drifted off the badg
 stale against a game patch, would pin a dead value on screen indefinitely. The plugin also preserves
 its clear across dropped ticks and a lost session, so a gap cannot leave an old signature stuck.
 
-### Overlay themes (config.json)
+### Overlay shape, font, colours and opacity (config.json)
 
-`overlayTheme` selects the visual treatment for the overlay in
-`%LOCALAPPDATA%\OCRX\SignaturePlugin\config.json`:
+Four independent settings in `%LOCALAPPDATA%\OCRX\SignaturePlugin\config.json`, each owned by its own
+class, all applied by `OverlayStyle` in one order — font, shape, colours, opacity, then size and
+position — on a clone of the pristine base config, at startup and on every live edit:
 
 ```json
-"overlayTheme": "default"
+"overlayShape": "default",
+"overlayFont": "default",
+"overlayColor": "default",
+"overlayOpacity": 88
 ```
 
-- `default` is the configurable pill. Its width is narrowed from the SDK's 560 px to 420 px, which
-  fits the longest reading the table can produce (the Savrilium/Aslarite tie, ~370 px at 24 pt),
-  but only while `width` is still 560; a width you set by hand is left alone.
-- `citizen` uses a compact navy, cyan-outlined technical pill with diagonal corner tabs.
-- `retro` uses a square-cornered purple arcade pill with one-bit pixel text.
+- `overlayShape` (`OverlayShapes`): `default` keeps the base `cornerRadius` (the SDK's 16 px, or
+  your own), `rounded` sets 6 px, `square` 0.
+- `overlayFont` (`OverlayFonts`): `default` keeps the base font (Segoe UI); `rajdhani` and
+  `pressstart2p` use the packaged fonts under `Assets/Fonts` and their own font size. Each font also
+  sizes the box — 420, 450 and 560 px wide; 88, 76 and 88 px high — which fits the longest reading
+  the table can produce (the Savrilium/Aslarite tie, ~370 px in Segoe UI at 24 pt), but only while
+  `width` or `height` is still the SDK default (560 and 88); a value you set by hand is left alone.
+- `overlayColor` (`OverlayColors`): `default` keeps the base `foregroundColor`, `backgroundColor`
+  and border; `citizen` and `retro` set all four (text, background, outline colour and width). The
+  SDK's settings form has no colour field, hence a fixed list; a new set is one option and one case.
+- `overlayOpacity` (`OverlayOpacities`): a whole percentage, 0 to 100 (out-of-range values clamp),
+  written as `backgroundAlpha` (88 % = 224, the SDK default). It always overrides a hand-set
+  `backgroundAlpha`. The SDK has no alpha for the text, which stays opaque.
 
-The `citizen` and `retro` presets own their visual settings, including their packaged fonts. Switch
-back to `default` to keep or manually edit the regular `overlay` properties such as colours, size,
-and padding. The theme selector does not change the template, placement, or edge-driven clearing
-policy.
+None of them changes the template, placement, or edge-driven clearing policy.
+
+These replaced `overlayTheme`, which bundled all of them. `OverlayThemeMigration` runs on every load
+(`AfterLoad`) and carries a saved theme over — `citizen` to rounded/rajdhani/citizen/92 %, `retro` to
+square/pressstart2p/retro/94 %, anything else to the defaults — then clears it; the key leaves the file
+at the next settings save. The old `citizen` theme's 4 px corners and diagonal corner accents are not
+carried over.
 
 ### Overlay size (config.json)
 
 `overlayScale` is a whole percentage, 50 to 100 (default 100; out-of-range values clamp), applied
-after the theme: width, height, font size, padding, corner radius, corner accents and border width
+after the font, shape and colours: width, height, font size, padding, corner radius, corner accents and border width
 scale together (a visible border never drops below 1 px). The anchor offsets do not scale, so the
 overlay keeps its place on screen. The settings page (OCRX 3.0.0 and later, the SDK's form in
 `view/index.html`, fed by `SettingsPage` from `SignaturePlugin.CurrentFields`) draws it as a slider in
@@ -215,8 +230,8 @@ crop costs OCR time and lets neighbouring HUD text in, so it is a tolerance knob
 ```
 
 One of `topleft`, `topcenter`, `topright`, `middleleft`, `center`, `middleright`, `bottomleft`,
-`bottomcenter`, or `bottomright`. Independent of the theme selector above — switching theme never
-moves the overlay, and switching position never changes its visual preset.
+`bottomcenter`, or `bottomright`. Independent of the style settings above — changing them never
+moves the overlay, and changing position never changes its look.
 
 None of this can rescue a reading that is *steadily* wrong. The derived grid is dense — Corundum x3
 is 12675 and Quantanium x4 is 12680, five apart — so a persistent misread can land exactly on a

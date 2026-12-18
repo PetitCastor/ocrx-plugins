@@ -43,8 +43,13 @@ public class SignaturePluginPageTests
         var overlay = Assert.IsType<GroupField>(fields[0]);
         var size = Assert.IsType<IntField>(overlay.Fields.Single(f => f.Id == "overlayScale"));
         Assert.Equal((73, OverlayScales.Min, OverlayScales.Max, 1, "%"), (size.Value, size.Min, size.Max, size.Step, size.Unit));
-        var theme = Assert.IsType<SelectField>(overlay.Fields.Single(f => f.Id == "overlayTheme"));
-        Assert.Equal(OverlayThemes.Options.Select(o => (o.Value, o.Label)), theme.Options.Select(o => (o.Value, o.Label)));
+        Assert.Equal(["overlayShape", "overlayFont", "overlayColor", "overlayScale", "overlayOpacity", "position"],
+            overlay.Fields.Select(f => f.Id));
+        AssertSelect(overlay, "overlayShape", OverlayShapes.Options);
+        AssertSelect(overlay, "overlayFont", OverlayFonts.Options);
+        AssertSelect(overlay, "overlayColor", OverlayColors.Options);
+        var opacity = Assert.IsType<IntField>(overlay.Fields.Single(f => f.Id == "overlayOpacity"));
+        Assert.Equal((OverlayOpacities.Default, OverlayOpacities.Min, OverlayOpacities.Max, "%"), (opacity.Value, opacity.Min, opacity.Max, opacity.Unit));
         var position = Assert.IsType<SelectField>(overlay.Fields.Single(f => f.Id == "position"));
         Assert.Equal(OverlayPositions.Options.Select(o => (o.Value, o.Label)), position.Options.Select(o => (o.Value, o.Label)));
 
@@ -71,19 +76,23 @@ public class SignaturePluginPageTests
     }
 
     [Fact]
-    public async Task A_theme_and_a_position_picked_on_the_page_apply()
+    public async Task Shape_font_colour_opacity_and_position_picked_on_the_page_apply()
     {
         var (config, path) = TempConfig();
         var plugin = new SignaturePlugin(null, config, path);
         var services = new FakePluginServices();
         await plugin.OnConnectedAsync(services, default);
 
-        await Edit(plugin, services, "overlayTheme", "\"retro\"");
+        await Edit(plugin, services, "overlayShape", "\"square\"");
+        await Edit(plugin, services, "overlayFont", "\"pressstart2p\"");
+        await Edit(plugin, services, "overlayColor", "\"retro\"");
+        await Edit(plugin, services, "overlayOpacity", "50");
         await Edit(plugin, services, "position", "\"bottomright\"");
 
         var saved = PluginConfig.Load<SignaturePluginConfig>(path);
-        Assert.Equal((OverlayThemes.Retro, "bottomright"), (saved.OverlayTheme, saved.Position));
-        Assert.Equal(2, services.Rebuilt.Count);
+        Assert.Equal((OverlayShapes.Square, OverlayFonts.PressStart, OverlayColors.Retro, 50, "bottomright"),
+            (saved.OverlayShape, saved.OverlayFont, saved.OverlayColor, saved.OverlayOpacity, saved.Position));
+        Assert.Equal(5, services.Rebuilt.Count);
         Assert.Equal("bottomright", Field(services, "position")["value"]!.GetValue<string>());
     }
 
@@ -105,7 +114,10 @@ public class SignaturePluginPageTests
     [Theory]
     [InlineData("overlayScale", "40")]
     [InlineData("overlayScale", "\"75\"")]
-    [InlineData("overlayTheme", "\"neon\"")]
+    [InlineData("overlayShape", "\"oval\"")]
+    [InlineData("overlayFont", "\"comic\"")]
+    [InlineData("overlayColor", "\"neon\"")]
+    [InlineData("overlayOpacity", "101")]
     [InlineData("noSuchSetting", "1")]
     public async Task An_edit_the_form_refuses_changes_nothing(string field, string value)
     {
@@ -121,7 +133,8 @@ public class SignaturePluginPageTests
         Assert.Empty(services.UpdatedRois);
         Assert.Single(services.Published); // the connect's, and no republish
         var saved = PluginConfig.Load<SignaturePluginConfig>(path);
-        Assert.Equal((OverlayScales.Default, OverlayThemes.Default), (saved.OverlayScale, saved.OverlayTheme));
+        Assert.Equal((OverlayScales.Default, OverlayShapes.Default, OverlayFonts.Default, OverlayColors.Default, OverlayOpacities.Default),
+            (saved.OverlayScale, saved.OverlayShape, saved.OverlayFont, saved.OverlayColor, saved.OverlayOpacity));
     }
 
     /// <summary>A hand-edited value out of range shows clamped, so the slider never draws off its track.</summary>
@@ -147,9 +160,9 @@ public class SignaturePluginPageTests
         await plugin.OnConnectedAsync(services, default);
         var before = services.PageState.ToList();
 
-        await plugin.OnApplySettings(new ApplySettings([new SettingsValue("overlayTheme", "neon")]), services, default);
+        await plugin.OnApplySettings(new ApplySettings([new SettingsValue("overlayColor", "neon")]), services, default);
 
-        Assert.Contains(services.Logs, m => m == "SignaturePlugin: ignoring unknown overlay theme 'neon'.");
+        Assert.Contains(services.Logs, m => m == "SignaturePlugin: ignoring unknown overlay colour 'neon'.");
         Assert.Equal(before, services.PageState);
         Assert.Empty(services.Rebuilt);
     }
@@ -240,6 +253,12 @@ public class SignaturePluginPageTests
         return message["fields"]!.AsArray();
     }
 
+    private static void AssertSelect(GroupField group, string id, IReadOnlyList<SettingsOption> live)
+    {
+        var select = Assert.IsType<SelectField>(group.Fields.Single(f => f.Id == id));
+        Assert.Equal(live.Select(o => (o.Value, o.Label)), select.Options.Select(o => (o.Value, o.Label)));
+    }
+
     private static JsonNode Field(FakePluginServices services, string id) =>
         Fields(services).SelectMany(g => g!["fields"]!.AsArray()).Single(f => f!["id"]!.GetValue<string>() == id)!;
 
@@ -250,7 +269,6 @@ public class SignaturePluginPageTests
         File.WriteAllText(path, """
             {
               "pipeName": "OCRX.Engine",
-              "overlayTheme": "default",
               "outputs": [
                 { "type": "overlay", "overlay": { "template": "{cluster}", "backgroundColor": "#111827" } }
               ]

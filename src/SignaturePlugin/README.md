@@ -32,40 +32,61 @@ A few things worth knowing:
 
 ## Settings
 
-Four settings: three about the overlay, one about what is read. On OCRX 3.0.0 and later, change them on the
-plugin's settings page, from its icon in the left bar of the OCRX window, where Size and Scan area are sliders.
-On an older engine, change them from the plugin's settings in the engine. The change applies at once while the
-plugin is running; otherwise it is kept and applied the next time the plugin starts.
+Seven settings: six about the overlay, one about what is read. On OCRX 3.0.0 and later, change them on the
+plugin's settings page, from its icon in the left bar of the OCRX window, where Size, Opacity and Scan area are
+sliders. On an older engine, change them from the plugin's settings in the engine. The change applies at once
+while the plugin is running; otherwise it is kept and applied the next time the plugin starts.
 
 | Setting | Choices (as shown in the UI) | Default |
 | --- | --- | --- |
+| **Shape** | Default, Rounded corners, Square corners | Default |
+| **Font** | Default (Segoe UI), Rajdhani, Press Start 2P | Default (Segoe UI) |
+| **Colours** | Default, Star Citizen, Retro | Default |
 | **Size** | 50 % to 100 % | 100 % |
-| **Theme** | Default, Star Citizen, Retro | Default |
+| **Opacity** | 0 % to 100 % | 88 % |
 | **Position** | Top Left, Top Center, Top Right, Middle Left, Center, Middle Right, Bottom Left, Bottom Center, Bottom Right | Top Center |
 | **Scan area** | 100 % to 200 % | 100 % |
 
-**Theme** is the look of the overlay pill. Default is a plain dark pill whose colours and size can
-be tuned by hand; Star Citizen is a compact navy pill with a cyan outline; Retro is a square-cornered
-purple pill with pixel text.
+Each overlay setting changes one thing and leaves the others alone, so they combine freely.
 
-**Position** is where the overlay is anchored on your primary screen. It is independent of the
-theme: changing one never changes the other.
+**Shape** is the overlay's corners: Default is the soft pill, Rounded corners a slight rounding,
+Square corners none at all.
+
+**Font** is the typeface. Rajdhani is a narrow technical face; Press Start 2P is pixel text. Each
+font brings its own text size and box width, so the longest reading always fits.
+
+**Colours** sets the text, the background and the outline together: Default is white on dark
+grey with no outline, Star Citizen is cyan on navy with a cyan outline, Retro is yellow on purple.
 
 **Size** shrinks the whole overlay — box, text and trim together — down to 50% of its full size.
-It composes with the theme and does not move the overlay: the position stays where you put it.
+It does not move the overlay: the position stays where you put it.
+
+**Opacity** is how solid the background is, from fully see-through to fully solid. The text
+always stays fully visible.
+
+**Position** is where the overlay is anchored on your primary screen.
 
 **Scan area** enlarges the region read for the signature number, up to twice the default size, to the right, up and down (never to the left, where the pin icon is).
 Raise it if the reading drops out while the badge is on screen; it takes effect at once.
 
+Earlier versions offered three themes instead of Shape, Font and Colours. A theme you picked is
+carried over: Star Citizen becomes Rounded corners, Rajdhani and Star Citizen colours; Retro becomes
+Square corners, Press Start 2P and Retro colours.
+
 ### Editing by hand
 
-The settings live in `%LOCALAPPDATA%\OCRX\SignaturePlugin\config.json` as `overlayTheme`, `position`,
-`overlayScale` (a whole percentage, 50 to 100) and `roiScale` (a whole percentage, 100 to 200), if you prefer a file to the UI (restart the plugin after editing it). The file takes
-lowercase ids: `default`, `citizen` or `retro`, and `topleft`, `topcenter`, `topright`,
-`middleleft`, `center`, `middleright`, `bottomleft`, `bottomcenter` or `bottomright`:
+The settings live in `%LOCALAPPDATA%\OCRX\SignaturePlugin\config.json` as `overlayShape`, `overlayFont`,
+`overlayColor`, `overlayOpacity` (a whole percentage, 0 to 100), `position`, `overlayScale` (a whole
+percentage, 50 to 100) and `roiScale` (a whole percentage, 100 to 200), if you prefer a file to the UI
+(restart the plugin after editing it). The file takes lowercase ids: `default`, `rounded` or `square`;
+`default`, `rajdhani` or `pressstart2p`; `default`, `citizen` or `retro`; and `topleft`, `topcenter`,
+`topright`, `middleleft`, `center`, `middleright`, `bottomleft`, `bottomcenter` or `bottomright`:
 
 ```json
-"overlayTheme": "citizen",
+"overlayShape": "rounded",
+"overlayFont": "rajdhani",
+"overlayColor": "citizen",
+"overlayOpacity": 70,
 "position": "topright",
 "overlayScale": 75
 ```

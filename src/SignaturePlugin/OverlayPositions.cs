@@ -45,10 +45,7 @@ internal static class OverlayPositions
                 $"Unsupported position '{config.Position}'. Use one of: {string.Join(", ", Options.Select(option => option.Value))}.",
                 nameof(config.Position));
 
-        var overlay = config.Outputs
-            .FirstOrDefault(output => string.Equals(output.Type, "overlay", StringComparison.OrdinalIgnoreCase))
-            ?.Overlay;
-        if (overlay is null) return;
+        if (OverlayOutput.Find(config) is not { } overlay) return;
 
         overlay.Anchor = Enum.Parse<OverlayAnchor>(position, ignoreCase: true);
     }

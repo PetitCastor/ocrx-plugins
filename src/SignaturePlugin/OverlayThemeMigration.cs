@@ -1,0 +1,42 @@
+namespace SignaturePlugin;
+
+/// <summary>
+/// Turns the retired <c>overlayTheme</c> setting into the separate shape, font, colour and opacity
+/// settings that replaced it, so a user who picked a theme keeps its look after the update.
+/// </summary>
+/// <remarks>
+/// Runs on every load (<see cref="SignaturePluginConfig"/>'s <c>AfterLoad</c>) and clears the theme,
+/// so it is idempotent: the theme key stays in config.json until the next settings save rewrites the
+/// file without it, and each load in between maps it the same way. The config seeder adds the new
+/// keys at their defaults to an older file before this runs, which is why a known theme overrides
+/// them rather than filling only missing ones. Two differences from the old Star Citizen theme are
+/// accepted: its 4 px corners become the 6 px Rounded shape, and its corner accents are gone.
+/// </remarks>
+internal static class OverlayThemeMigration
+{
+    public static void Apply(SignaturePluginConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+
+        var theme = config.OverlayTheme?.Trim().ToLowerInvariant();
+        config.OverlayTheme = null;
+
+        switch (theme)
+        {
+            case "citizen":
+                config.OverlayShape = OverlayShapes.Rounded;
+                config.OverlayFont = OverlayFonts.Rajdhani;
+                config.OverlayColor = OverlayColors.Citizen;
+                config.OverlayOpacity = 92; // the theme's background alpha of 235
+                break;
+            case "retro":
+                config.OverlayShape = OverlayShapes.Square;
+                config.OverlayFont = OverlayFonts.PressStart;
+                config.OverlayColor = OverlayColors.Retro;
+                config.OverlayOpacity = 94; // the theme's background alpha of 240
+                break;
+            // "default", absent, or a value no version ever shipped: the defaults already describe it.
+            // An unknown theme used to stop the plugin at startup; dropping it is kinder.
+        }
+    }
+}

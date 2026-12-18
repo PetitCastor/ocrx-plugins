@@ -5,9 +5,13 @@ namespace SignaturePlugin;
 /// panel (strings) or the page's form (a select's string, a slider's whole number written out). Null
 /// means the setting was not edited.
 /// </summary>
-internal sealed record SettingsEdits(string? Theme, string? Position, string? Scale, string? RoiScale)
+internal sealed record SettingsEdits(
+    string? Shape = null, string? Font = null, string? Color = null, string? Opacity = null,
+    string? Position = null, string? Scale = null, string? RoiScale = null)
 {
-    public static SettingsEdits None { get; } = new(null, null, null, null);
+    public static SettingsEdits None { get; } = new();
 
-    public bool IsEmpty => Theme is null && Position is null && Scale is null && RoiScale is null;
+    public bool IsEmpty =>
+        Shape is null && Font is null && Color is null && Opacity is null
+        && Position is null && Scale is null && RoiScale is null;
 }

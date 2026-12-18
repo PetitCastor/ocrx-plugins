@@ -1,8 +1,11 @@
 {
-  "configVersion": 4,
+  "configVersion": 5,
   "pipeName": "OCRX.Engine",
   "saveDebugFrames": false,
-  "overlayTheme": "default",
+  "overlayShape": "default",
+  "overlayFont": "default",
+  "overlayColor": "default",
+  "overlayOpacity": 88,
   "position": "topcenter",
   "outputs": [
     {
