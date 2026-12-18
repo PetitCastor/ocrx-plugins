@@ -9,6 +9,12 @@ var table = SignaturePlugin.SignatureTable.LoadUserFile();
 var configPath = UserConfig.Ensure();
 var config = PluginConfig.Load<SignaturePluginConfig>(configPath);
 
+// A config saved before the overlay settings were split still names a theme, which the load just
+// carried over. Saving now drops the key, so a later hand edit of the new settings is not overridden
+// by the theme again on the next start.
+if (config.ThemeMigrated)
+    config.Save(configPath);
+
 // The plugin keeps the pristine base config so a live settings change always rebuilds the overlay from
 // a clean preset; the host gets a styled copy so the startup overlay already matches the saved settings.
 // Styling a clone rather than `config` itself is what keeps the derived dimensions out of the base.

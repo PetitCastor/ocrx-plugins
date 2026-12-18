@@ -41,12 +41,12 @@ public class OverlayColorsTests
     }
 
     [Fact]
-    public void UnknownColour_ExplainsTheSupportedValues()
+    public void UnknownColour_FallsBackToDefault()
     {
-        var error = Assert.Throws<ArgumentException>(() => Apply("neon"));
+        var overlay = Apply("neon", new OverlaySpec { ForegroundColor = "#010203" });
 
-        Assert.Contains("Unsupported overlayColor 'neon'", error.Message);
-        Assert.Contains("default, citizen, retro", error.Message);
+        Assert.Equal(("#010203", null), (overlay.ForegroundColor, overlay.BorderColor));
+        Assert.Equal(OverlayColors.Default, OverlayColors.Resolve("neon"));
     }
 
     private static OverlaySpec Apply(string color, OverlaySpec? overlay = null)

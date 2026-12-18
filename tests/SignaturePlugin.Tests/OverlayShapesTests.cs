@@ -19,12 +19,11 @@ public class OverlayShapesTests
     }
 
     [Fact]
-    public void UnknownShape_ExplainsTheSupportedValues()
+    public void UnknownShape_FallsBackToDefault()
     {
-        var error = Assert.Throws<ArgumentException>(() => Apply("oval"));
-
-        Assert.Contains("Unsupported overlayShape 'oval'", error.Message);
-        Assert.Contains("default, rounded, square", error.Message);
+        Assert.Equal(16, Apply("oval").CornerRadius);
+        Assert.Equal(OverlayShapes.Default, OverlayShapes.Resolve("oval"));
+        Assert.Equal(OverlayShapes.Square, OverlayShapes.Resolve(" Square "));
     }
 
     private static OverlaySpec Apply(string shape, OverlaySpec? overlay = null)

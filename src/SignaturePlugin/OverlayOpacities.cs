@@ -28,10 +28,16 @@ internal static class OverlayOpacities
     public static int ToAlpha(int percent) =>
         (int)Math.Round(Normalize(percent) * 255 / 100.0, MidpointRounding.AwayFromZero);
 
+    /// <summary>
+    /// Writes the background alpha — except at the default, which leaves the one the base overlay
+    /// carries: the SDK's 224 as shipped, or a <c>backgroundAlpha</c> the user wrote in config.json
+    /// before this setting existed, which would otherwise be silently replaced.
+    /// </summary>
     public static void Apply(SignaturePluginConfig config)
     {
         ArgumentNullException.ThrowIfNull(config);
 
+        if (Normalize(config.OverlayOpacity) == Default) return;
         if (OverlayOutput.Find(config) is not { } overlay) return;
         overlay.BackgroundAlpha = ToAlpha(config.OverlayOpacity);
     }

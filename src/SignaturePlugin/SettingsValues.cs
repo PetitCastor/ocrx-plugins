@@ -8,11 +8,11 @@ internal sealed record SettingsValues(
     string Shape, string Font, string Color, int Opacity, string Position, int Scale, int RoiScale)
 {
     public static SettingsValues From(SignaturePluginConfig config) => new(
-        OverlayShapes.Normalize(config.OverlayShape),
-        OverlayFonts.Normalize(config.OverlayFont),
-        OverlayColors.Normalize(config.OverlayColor),
+        OverlayShapes.Resolve(config.OverlayShape),
+        OverlayFonts.Resolve(config.OverlayFont),
+        OverlayColors.Resolve(config.OverlayColor),
         OverlayOpacities.Normalize(config.OverlayOpacity),
-        OverlayPositions.Normalize(config.Position),
+        OverlayPositions.Resolve(config.Position),
         OverlayScales.Normalize(config.OverlayScale),
         RoiScales.Normalize(config.RoiScale));
 }

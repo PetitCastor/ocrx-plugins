@@ -33,7 +33,11 @@ internal sealed class SignaturePluginConfig : PluginConfig
     /// <summary>How much larger than calibrated the counter ROI is, as a percentage, 100 to 200; see <see cref="RoiScales"/>.</summary>
     public int RoiScale { get; set; } = RoiScales.Default;
 
-    protected override void AfterLoad(string configPath) => OverlayThemeMigration.Apply(this);
+    /// <summary>Whether the last load carried a retired <see cref="OverlayTheme"/> over, so the file
+    /// still holds it; Program.cs then saves once. Not public, so never serialised.</summary>
+    internal bool ThemeMigrated { get; private set; }
+
+    protected override void AfterLoad(string configPath) => ThemeMigrated = OverlayThemeMigration.Apply(this);
 }
 
 internal static class UserConfig

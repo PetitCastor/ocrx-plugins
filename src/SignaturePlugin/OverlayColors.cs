@@ -31,6 +31,18 @@ internal static class OverlayColors
     public static string Normalize(string? color) =>
         string.IsNullOrWhiteSpace(color) ? Default : color.Trim().ToLowerInvariant();
 
+    /// <summary>
+    /// The colour set a saved config puts in effect: its canonical form when known, else <see cref="Default"/>.
+    /// A value hand-typed into config.json that this version does not know falls back rather than
+    /// stopping the plugin at startup, as an out-of-range size clamps. An edit is still checked with
+    /// <see cref="IsKnown"/> and refused, never resolved.
+    /// </summary>
+    public static string Resolve(string? color)
+    {
+        var normalized = Normalize(color);
+        return IsKnown(normalized) ? normalized : Default;
+    }
+
     /// <summary>Whether <paramref name="color"/> (already normalized) is one this plugin can apply.</summary>
     public static bool IsKnown(string color) =>
         Options.Any(option => string.Equals(option.Value, color, StringComparison.Ordinal));
@@ -43,11 +55,7 @@ internal static class OverlayColors
     {
         ArgumentNullException.ThrowIfNull(config);
 
-        var color = Normalize(config.OverlayColor);
-        if (!IsKnown(color))
-            throw new ArgumentException(
-                $"Unsupported overlayColor '{config.OverlayColor}'. Use one of: {string.Join(", ", Options.Select(option => option.Value))}.",
-                nameof(config.OverlayColor));
+        var color = Resolve(config.OverlayColor);
 
         if (OverlayOutput.Find(config) is not { } overlay) return;
 

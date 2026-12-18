@@ -29,6 +29,18 @@ internal static class OverlayShapes
     public static string Normalize(string? shape) =>
         string.IsNullOrWhiteSpace(shape) ? Default : shape.Trim().ToLowerInvariant();
 
+    /// <summary>
+    /// The shape a saved config puts in effect: its canonical form when known, else <see cref="Default"/>.
+    /// A value hand-typed into config.json that this version does not know falls back rather than
+    /// stopping the plugin at startup, as an out-of-range size clamps. An edit is still checked with
+    /// <see cref="IsKnown"/> and refused, never resolved.
+    /// </summary>
+    public static string Resolve(string? shape)
+    {
+        var normalized = Normalize(shape);
+        return IsKnown(normalized) ? normalized : Default;
+    }
+
     /// <summary>Whether <paramref name="shape"/> (already normalized) is one this plugin can apply.</summary>
     public static bool IsKnown(string shape) =>
         Options.Any(option => string.Equals(option.Value, shape, StringComparison.Ordinal));
@@ -41,11 +53,7 @@ internal static class OverlayShapes
     {
         ArgumentNullException.ThrowIfNull(config);
 
-        var shape = Normalize(config.OverlayShape);
-        if (!IsKnown(shape))
-            throw new ArgumentException(
-                $"Unsupported overlayShape '{config.OverlayShape}'. Use one of: {string.Join(", ", Options.Select(option => option.Value))}.",
-                nameof(config.OverlayShape));
+        var shape = Resolve(config.OverlayShape);
 
         if (OverlayOutput.Find(config) is not { } overlay) return;
 

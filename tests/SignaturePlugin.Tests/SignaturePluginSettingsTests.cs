@@ -273,6 +273,28 @@ public class SignaturePluginSettingsTests
         Assert.Equal(OverlayOpacities.Default, PluginConfig.Load<SignaturePluginConfig>(path).OverlayOpacity);
     }
 
+    /// <summary>
+    /// A font hand-typed into config.json that this version does not know is shown and applied as the
+    /// default, and the next edit writes a known value back.
+    /// </summary>
+    [Fact]
+    public async Task An_unknown_saved_font_shows_as_the_default_and_an_edit_still_applies()
+    {
+        var (config, path) = TempConfig("""
+            "overlayFont": "comic",
+            """);
+        var plugin = new SignaturePlugin(null, config, path);
+        var services = new FakePluginServices();
+
+        await plugin.OnConnectedAsync(services, default);
+        Assert.Equal(OverlayFonts.Default, PublishedField(services, "overlayFont").Value);
+
+        await plugin.OnApplySettings(ApplyValue("overlayShape", "square"), services, default);
+
+        Assert.Equal("Segoe UI", Overlay(Assert.IsType<SignaturePluginConfig>(Assert.Single(services.Rebuilt))).FontFamily);
+        Assert.Equal(OverlayFonts.Default, PluginConfig.Load<SignaturePluginConfig>(path).OverlayFont);
+    }
+
     [Fact]
     public async Task Re_applying_the_current_font_republishes_without_rebuilding()
     {

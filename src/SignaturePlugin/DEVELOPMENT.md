@@ -189,15 +189,19 @@ position — on a clone of the pristine base config, at startup and on every liv
   and border; `citizen` and `retro` set all four (text, background, outline colour and width). The
   SDK's settings form has no colour field, hence a fixed list; a new set is one option and one case.
 - `overlayOpacity` (`OverlayOpacities`): a whole percentage, 0 to 100 (out-of-range values clamp),
-  written as `backgroundAlpha` (88 % = 224, the SDK default). It always overrides a hand-set
-  `backgroundAlpha`. The SDK has no alpha for the text, which stays opaque.
+  written as `backgroundAlpha` (88 % = 224, the SDK default). At 88 % the base `backgroundAlpha` is
+  left alone, so one written by hand before this setting existed survives. The SDK has no alpha for
+  the text, which stays opaque.
 
-None of them changes the template, placement, or edge-driven clearing policy.
+None of them changes the template, placement, or edge-driven clearing policy. A value hand-typed into
+the file that this version does not know (shape, font, colours or position) is shown and applied as
+that setting's default instead of stopping the plugin; an edit from the UI with an unknown value is
+still refused.
 
 These replaced `overlayTheme`, which bundled all of them. `OverlayThemeMigration` runs on every load
 (`AfterLoad`) and carries a saved theme over — `citizen` to rounded/rajdhani/citizen/92 %, `retro` to
-square/pressstart2p/retro/94 %, anything else to the defaults — then clears it; the key leaves the file
-at the next settings save. The old `citizen` theme's 4 px corners and diagonal corner accents are not
+square/pressstart2p/retro/94 %, anything else to the defaults — then clears it, and Program.cs saves
+the file once so the key is gone from the first start after the update. The old `citizen` theme's 4 px corners and diagonal corner accents are not
 carried over.
 
 ### Overlay size (config.json)

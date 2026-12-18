@@ -31,6 +31,18 @@ internal static class OverlayPositions
     public static string Normalize(string? position) =>
         string.IsNullOrWhiteSpace(position) ? TopCenter : position.Trim().ToLowerInvariant();
 
+    /// <summary>
+    /// The position a saved config puts in effect: its canonical form when known, else <see cref="TopCenter"/>.
+    /// A value hand-typed into config.json that this version does not know falls back rather than
+    /// stopping the plugin at startup, as an out-of-range size clamps. An edit is still checked with
+    /// <see cref="IsKnown"/> and refused, never resolved.
+    /// </summary>
+    public static string Resolve(string? position)
+    {
+        var normalized = Normalize(position);
+        return IsKnown(normalized) ? normalized : TopCenter;
+    }
+
     /// <summary>Whether <paramref name="position"/> (already normalized) is one this plugin can apply.</summary>
     public static bool IsKnown(string position) =>
         Options.Any(option => string.Equals(option.Value, position, StringComparison.Ordinal));
@@ -39,11 +51,7 @@ internal static class OverlayPositions
     {
         ArgumentNullException.ThrowIfNull(config);
 
-        var position = Normalize(config.Position);
-        if (!IsKnown(position))
-            throw new ArgumentException(
-                $"Unsupported position '{config.Position}'. Use one of: {string.Join(", ", Options.Select(option => option.Value))}.",
-                nameof(config.Position));
+        var position = Resolve(config.Position);
 
         if (OverlayOutput.Find(config) is not { } overlay) return;
 

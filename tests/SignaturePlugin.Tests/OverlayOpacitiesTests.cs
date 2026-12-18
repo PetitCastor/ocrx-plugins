@@ -8,7 +8,6 @@ public class OverlayOpacitiesTests
     [Theory]
     [InlineData(0, 0)]
     [InlineData(50, 128)]
-    [InlineData(88, 224)] // the SDK's own default alpha, so the default setting changes nothing
     [InlineData(92, 235)]
     [InlineData(94, 240)]
     [InlineData(100, 255)]
@@ -19,6 +18,21 @@ public class OverlayOpacitiesTests
         OverlayOpacities.Apply(OverlayStyleTestConfig.With(overlay, config => config.OverlayOpacity = percent));
 
         Assert.Equal(alpha, overlay.BackgroundAlpha);
+    }
+
+    /// <summary>
+    /// The default leaves the base alpha alone, so a <c>backgroundAlpha</c> written in config.json before
+    /// this setting existed is not silently replaced; 88 % is the SDK's own 224 anyway.
+    /// </summary>
+    [Fact]
+    public void Default_KeepsTheBaseAlpha()
+    {
+        var overlay = new OverlaySpec { BackgroundAlpha = 150 };
+
+        OverlayOpacities.Apply(OverlayStyleTestConfig.With(overlay, config => config.OverlayOpacity = OverlayOpacities.Default));
+
+        Assert.Equal(150, overlay.BackgroundAlpha);
+        Assert.Equal(224, OverlayOpacities.ToAlpha(OverlayOpacities.Default));
     }
 
     [Theory]

@@ -35,6 +35,18 @@ internal static class OverlayFonts
     public static string Normalize(string? font) =>
         string.IsNullOrWhiteSpace(font) ? Default : font.Trim().ToLowerInvariant();
 
+    /// <summary>
+    /// The font a saved config puts in effect: its canonical form when known, else <see cref="Default"/>.
+    /// A value hand-typed into config.json that this version does not know falls back rather than
+    /// stopping the plugin at startup, as an out-of-range size clamps. An edit is still checked with
+    /// <see cref="IsKnown"/> and refused, never resolved.
+    /// </summary>
+    public static string Resolve(string? font)
+    {
+        var normalized = Normalize(font);
+        return IsKnown(normalized) ? normalized : Default;
+    }
+
     /// <summary>Whether <paramref name="font"/> (already normalized) is one this plugin can apply.</summary>
     public static bool IsKnown(string font) =>
         Options.Any(option => string.Equals(option.Value, font, StringComparison.Ordinal));
@@ -43,11 +55,7 @@ internal static class OverlayFonts
     {
         ArgumentNullException.ThrowIfNull(config);
 
-        var font = Normalize(config.OverlayFont);
-        if (!IsKnown(font))
-            throw new ArgumentException(
-                $"Unsupported overlayFont '{config.OverlayFont}'. Use one of: {string.Join(", ", Options.Select(option => option.Value))}.",
-                nameof(config.OverlayFont));
+        var font = Resolve(config.OverlayFont);
 
         if (OverlayOutput.Find(config) is not { } overlay) return;
 

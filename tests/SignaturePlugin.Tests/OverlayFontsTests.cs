@@ -59,12 +59,12 @@ public class OverlayFontsTests
     }
 
     [Fact]
-    public void UnknownFont_ExplainsTheSupportedValues()
+    public void UnknownFont_FallsBackToDefault()
     {
-        var error = Assert.Throws<ArgumentException>(() => Apply("comic"));
+        var overlay = Apply("comic");
 
-        Assert.Contains("Unsupported overlayFont 'comic'", error.Message);
-        Assert.Contains("default, rajdhani, pressstart2p", error.Message);
+        Assert.Equal(("Segoe UI", 420), (overlay.FontFamily, overlay.Width));
+        Assert.Equal(OverlayFonts.Default, OverlayFonts.Resolve("comic"));
     }
 
     private static OverlaySpec Apply(string font, OverlaySpec? overlay = null)

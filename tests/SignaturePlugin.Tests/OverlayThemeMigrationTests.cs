@@ -21,6 +21,7 @@ public class OverlayThemeMigrationTests : IDisposable
         Assert.Equal((OverlayShapes.Rounded, OverlayFonts.Rajdhani, OverlayColors.Citizen, 92),
             (config.OverlayShape, config.OverlayFont, config.OverlayColor, config.OverlayOpacity));
         Assert.Null(config.OverlayTheme);
+        Assert.True(config.ThemeMigrated);
     }
 
     [Fact]
@@ -59,6 +60,34 @@ public class OverlayThemeMigrationTests : IDisposable
             """);
 
         Assert.Equal((OverlayFonts.Rajdhani, 92), (config.OverlayFont, config.OverlayOpacity));
+    }
+
+    [Fact]
+    public void AConfigWithNoTheme_IsNotFlaggedForASave()
+    {
+        var path = Path.Combine(_dir, "plain.json");
+        File.WriteAllText(path, """{ "overlayFont": "rajdhani", "outputs": [] }""");
+
+        Assert.False(PluginConfig.Load<SignaturePluginConfig>(path).ThemeMigrated);
+    }
+
+    /// <summary>
+    /// Every live settings edit styles a clone, and the clone runs the load hook again. It must see the
+    /// carried-over values, not re-map a theme or fall back to the defaults.
+    /// </summary>
+    [Fact]
+    public void ACloneAfterTheMigration_KeepsTheCarriedOverValues()
+    {
+        var path = Write("retro");
+        var config = PluginConfig.Load<SignaturePluginConfig>(path);
+        config.OverlayShape = OverlayShapes.Rounded; // a later edit, after the theme was carried over
+
+        var clone = config.CloneForSettings<SignaturePluginConfig>(path);
+
+        Assert.Equal((OverlayShapes.Rounded, OverlayFonts.PressStart, OverlayColors.Retro, 94),
+            (clone.OverlayShape, clone.OverlayFont, clone.OverlayColor, clone.OverlayOpacity));
+        Assert.Null(clone.OverlayTheme);
+        Assert.False(clone.ThemeMigrated);
     }
 
     [Fact]
