@@ -27,8 +27,6 @@ namespace ItemTrackerPlugin;
 public sealed class ItemTracker : IOcrxPlugin, IAsyncDisposable
 {
     /// <summary>Opaque to the engine, which forwards each back untouched on a user edit.</summary>
-    internal const string LogDirSettingId = "logDir";
-    internal const string WipeDateSettingId = "wipeDate";
 
     private const string WipeDateFormat = "yyyy-MM-dd";
 
@@ -39,7 +37,6 @@ public sealed class ItemTracker : IOcrxPlugin, IAsyncDisposable
 
     private TrackerHost? _host;
     private DateTime _nextStartAttempt;
-    private int _republishSettings;
 
     public string Name => "ItemTrackerPlugin";
 
@@ -134,10 +131,6 @@ public sealed class ItemTracker : IOcrxPlugin, IAsyncDisposable
     {
         if (_startHost && _host is null && DateTime.UtcNow >= _nextStartAttempt)
             await StartAndPublishAsync(ctx.Services, ct);
-
-        // A character reset moved the wipe date from an ingest pass; show it in the settings panel.
-        if (_host is { } host && Interlocked.Exchange(ref _republishSettings, 0) == 1)
-            await ctx.Services.PublishSettingsAsync(BuildSpec(host.Options), ct);
 
         if (ScreenReader.ReadHeader(ctx.Tick) is not { } header) return;
 
@@ -334,11 +327,7 @@ public sealed class ItemTracker : IOcrxPlugin, IAsyncDisposable
             try
             {
                 _host = await _startTracker(services.Engine.ReplayMode, ct);
-                _host.Options.InceptionDateFollowed += () =>
-                {
-                    Interlocked.Exchange(ref _republishSettings, 1);
-                    _settings?.Publish();
-                };
+                _host.Options.InceptionDateFollowed += () => _settings?.Publish();
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -349,7 +338,6 @@ public sealed class ItemTracker : IOcrxPlugin, IAsyncDisposable
         }
 
         StartPageOnce(_host, services);
-        await services.PublishSettingsAsync(BuildSpec(_host.Options), ct);
     }
 
     /// <summary>
@@ -475,76 +463,10 @@ public sealed class ItemTracker : IOcrxPlugin, IAsyncDisposable
             host.State.Rebuild,
             ct),
         WikiTimes = () => (host.State.Names.LastRefresh(), host.Places.LastRefresh()),
-        // The panel is republished from the next tick: the SDK's services belong to the host loop.
-        SettingsChanged = () => Interlocked.Exchange(ref _republishSettings, 1),
         // The game's item names are read from the log folder's install; the next read reloads them.
         LogSourceChanged = ForgetClasses,
         FindLastReset = _resetFinder.Latest,
     };
-
-    /// <summary>
-    /// Applies an edit to the log folder or the wipe date through the tracker's own "Save and
-    /// rebuild" path, which persists, wipes and re-reads the logs. An edit the tracker cannot use is
-    /// logged and dropped; the republished spec then shows the values still in effect. Item Tracker 1.1's
-    /// "Open window at startup" and "Window theme" are gone with its window: an edit of either, from a
-    /// panel still showing the old spec, is ignored like any id the tracker does not know.
-    /// </summary>
-    public async Task OnApplySettings(ApplySettings apply, IPluginServices services, CancellationToken ct)
-    {
-        if (_host is null) return;
-
-        try
-        {
-            await ApplyPanelEditsAsync(_host, apply, services, ct);
-        }
-        finally
-        {
-            // The page's Settings tab shows the same values: whatever the panel changed, it changed there,
-            // the log folder included, whose last reset is looked for again.
-            _settings?.Publish();
-            _ = _settings?.FindLastReset();
-        }
-    }
-
-    private async Task ApplyPanelEditsAsync(TrackerHost host, ApplySettings apply, IPluginServices services, CancellationToken ct)
-    {
-        var options = host.Options;
-        var logDirEdit = apply.Values.FirstOrDefault(v => v.Id == LogDirSettingId);
-        var wipeDateEdit = apply.Values.FirstOrDefault(v => v.Id == WipeDateSettingId);
-        if (logDirEdit is null && wipeDateEdit is null) return;
-
-        var logDir = logDirEdit is null ? options.LogDir
-            : string.IsNullOrWhiteSpace(logDirEdit.Value) ? LogFileLocator.DefaultLogDir
-            : logDirEdit.Value.Trim();
-
-        var wipeDate = options.InceptionDate is { } current ? DateOnly.FromDateTime(current.DateTime) : (DateOnly?)null;
-        if (wipeDateEdit is not null)
-        {
-            if (!TryParseWipeDate(wipeDateEdit.Value, out wipeDate))
-            {
-                services.Log($"ItemTrackerPlugin: ignoring wipe date '{wipeDateEdit.Value}'; expected {WipeDateFormat} or blank.");
-                await services.PublishSettingsAsync(BuildSpec(options), ct);
-                return;
-            }
-        }
-
-        try
-        {
-            await options.ApplyLogSourceAsync(logDir, wipeDate, host.Watcher, host.SettingsPath, ct);
-        }
-        catch (DirectoryNotFoundException ex)
-        {
-            services.Log($"ItemTrackerPlugin: {ex.Message}");
-        }
-        finally
-        {
-            // After the source changed, not before: a read in between would rebuild the names from the
-            // old folder and keep them, as the generation had not moved yet. The page's save does the same.
-            ForgetClasses();
-        }
-
-        await services.PublishSettingsAsync(BuildSpec(options), ct);
-    }
 
     internal static bool TryParseWipeDate(string value, out DateOnly? date)
     {
@@ -556,28 +478,6 @@ public sealed class ItemTracker : IOcrxPlugin, IAsyncDisposable
         date = parsed;
         return true;
     }
-
-    /// <summary>
-    /// Field order, labels and help match the shipped settings-spec.json, which is what the panel
-    /// shows before the plugin first connects; only the values here are live.
-    /// </summary>
-    internal static SettingsSpec BuildSpec(TrackerOptions options) =>
-        new([
-            new SettingsField(
-                Id: LogDirSettingId,
-                Label: "Game log folder",
-                Type: SettingsFieldType.String,
-                Value: options.LogDir,
-                Help: "The Star Citizen channel folder that holds Game.log, such as the LIVE folder of the install. Blank finds it automatically. Changing it rebuilds the ledger from the logs.",
-                Group: "Logs"),
-            new SettingsField(
-                Id: WipeDateSettingId,
-                Label: "Inception date",
-                Type: SettingsFieldType.String,
-                Value: options.InceptionDate?.ToString(WipeDateFormat, CultureInfo.InvariantCulture) ?? "",
-                Help: "yyyy-MM-dd, such as the day of the last wipe. Everything logged before it is ignored. Blank reads the whole history. Changing it rebuilds the ledger from the logs. On OCRX 3.0.0 and later, the Settings tab of Item Tracker's page has a date picker for it.",
-                Group: "Logs"),
-        ]);
 
     public async ValueTask DisposeAsync()
     {

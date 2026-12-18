@@ -211,9 +211,8 @@ after the font, shape and colours: width, height, font size, padding, corner rad
 scale together (a visible border never drops below 1 px). The anchor offsets do not scale, so the
 overlay keeps its place on screen. The settings page (OCRX 3.0.0 and later, the SDK's form in
 `view/index.html`, fed by `SettingsPage` from `SignaturePlugin.CurrentFields`) draws it as a slider in
-whole percent, an `IntField` with both a min and a max; the engine's older panel does the same with the
-INT field of the SettingsSpec projection. Both surfaces apply an edit through `ApplyAsync`, and each
-refreshes the other.
+whole percent, an `IntField` with both a min and a max. An edit is applied through `ApplyAsync`, and
+the form is refreshed from the values now in effect.
 
 ### Scan area (config.json)
 

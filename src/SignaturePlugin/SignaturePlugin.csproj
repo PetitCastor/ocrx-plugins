@@ -12,9 +12,9 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Ocrx.Sdk" Version="2.12.0" />
-    <PackageReference Include="Ocrx.Contracts" Version="2.12.0" />
-    <PackageReference Include="Ocrx.Sdk.Overlay" Version="2.12.0" />
+    <PackageReference Include="Ocrx.Sdk" Version="3.2.0" />
+    <PackageReference Include="Ocrx.Contracts" Version="3.2.0" />
+    <PackageReference Include="Ocrx.Sdk.Overlay" Version="3.2.0" />
   </ItemGroup>
 
   <ItemGroup>
@@ -23,10 +23,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <None Update="settings-spec.json">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
-    </None>
     <!-- The settings page (IOcrxPlugin.HasPage), shown by OCRX 3.0.0 and later. Only index.html is in
          the repository: ocrx-page.js, ocrx-settings.js and ocrx-settings.css come from the Ocrx.Sdk
          package, which puts them in view/ of the build and publish output. -->

@@ -65,7 +65,7 @@ public sealed class SignaturePlugin : IOcrxPlugin
     private readonly SignatureConsensus _consensus = new();
 
     // The pristine base config and its path, held so a live settings change can rebuild the overlay from
-    // a clean base every time (see OnApplySettings). Null only in unit tests that exercise ticks
+    // a clean base every time (see ApplyLockedAsync). Null only in unit tests that exercise ticks
     // without wiring settings; production always supplies both through Program.cs.
     private readonly SignaturePluginConfig? _config;
     private readonly string? _configPath;
@@ -174,7 +174,7 @@ public sealed class SignaturePlugin : IOcrxPlugin
     /// <summary>
     /// Moves the counter ROI when the user changed Star Citizen's FOV since the last check, and
     /// pushes <see cref="Rois"/> whenever the engine is not known to hold it. Runs on the tick loop
-    /// (and at connect); a scan-area edit from the page or the panel changes the same counter from another
+    /// (and at connect); a scan-area edit from the page changes the same counter from another
     /// thread, so the counter's inputs and its swap are taken under <c>_counterGate</c> and pushes run one
     /// at a time. <see cref="Rois"/> is swapped before the engine is told, so a reconnect in between still subscribes the moved rect. A failed push is retried on
     /// the next tick instead of being forgotten until the next FOV change. Replay leaves the
@@ -255,10 +255,8 @@ public sealed class SignaturePlugin : IOcrxPlugin
         => Volatile.Write(ref _rois, ReferenceEquals(counter, SignaturePluginRois.Counter) ? SignaturePluginRois.All : [counter]);
 
     /// <summary>
-    /// Publishes the settings the moment a Track session opens, both ways an engine may show them: the
-    /// page's form (<see cref="SettingsPage"/>, OCRX 3.0.0 and later, kept as page state for a page that
-    /// opens later) and the SettingsSpec projection, which an engine older than 3.0.0 draws in its
-    /// Settings panel and which OCRX 3.0 still reads. A plugin built without a config (unit tests) has no
+    /// Publishes the settings form the moment a Track session opens (<see cref="SettingsPage"/>, kept as
+    /// page state for a page that opens later). A plugin built without a config (unit tests) has no
     /// setting to publish and stays silent. Then reads Star Citizen's FOV, so the counter rect is zoomed
     /// right before the first tick of a live session.
     /// </summary>
@@ -268,7 +266,6 @@ public sealed class SignaturePlugin : IOcrxPlugin
         _pushedRois = Rois;
         if (_config is not null)
         {
-            await services.PublishSettingsAsync(BuildSpec(_config), ct);
             await PublishFormAsync(services, ct);
         }
         await FollowFovAsync(services, ct);
@@ -288,39 +285,9 @@ public sealed class SignaturePlugin : IOcrxPlugin
     }
 
     /// <summary>
-    /// The engine's Settings panel (an engine older than 3.0.0, or OCRX 3.0's own panel): applies an
-    /// overlay or scan-area edit through <see cref="ApplyAsync"/>, then refreshes the
-    /// page's form so an open page shows the same values. A value the plugin refuses is logged and
-    /// changes nothing. The engine is never asked to validate anything.
-    /// </summary>
-    public async Task OnApplySettings(ApplySettings apply, IPluginServices services, CancellationToken ct)
-    {
-        if (_config is null || _configPath is null) return;
-
-        string? Edit(string id) => apply.Values
-            .FirstOrDefault(value => string.Equals(value.Id, id, StringComparison.Ordinal))?.Value;
-
-        var edits = new SettingsEdits(
-            Shape: Edit(ShapeSettingId), Font: Edit(FontSettingId), Color: Edit(ColorSettingId),
-            Opacity: Edit(OpacitySettingId), Position: Edit(PositionSettingId), Scale: Edit(ScaleSettingId),
-            RoiScale: Edit(RoiScaleSettingId));
-        if (edits.IsEmpty)
-            // None of the ids is one this plugin owns — the engine forwarded an edit that is not ours,
-            // or the retired overlayTheme from a panel drawn before the update. Nothing to do.
-            return;
-
-        if (await ApplyAsync(edits, services, ct) is { } error)
-        {
-            services.Log($"SignaturePlugin: {error}");
-            return;
-        }
-        await PublishFormAsync(services, ct);
-    }
-
-    /// <summary>
     /// One edit committed on the page's form. <see cref="SettingsPage"/> has already checked the field,
     /// the value's type, a select's options and a slider's range; <see cref="ApplyAsync"/> checks the
-    /// rest exactly as for the panel. The answer refreshes the form from the values now in effect.
+    /// rest. The answer refreshes the form from the values now in effect.
     /// </summary>
     private async Task<SettingsResult> OnFormEditAsync(SettingsEdit edit)
     {
@@ -348,7 +315,7 @@ public sealed class SignaturePlugin : IOcrxPlugin
         if (edits.IsEmpty) return SettingsResult.Fail("This setting no longer exists.");
 
         // Not the page message's token: a page closed mid-apply must not leave the overlay rebuilt while
-        // config.json and the panel still hold the old values.
+        // config.json still holds the old values.
         if (await ApplyAsync(edits, services, CancellationToken.None) is { } error)
         {
             services.Log($"SignaturePlugin: {error}");
@@ -358,12 +325,11 @@ public sealed class SignaturePlugin : IOcrxPlugin
     }
 
     /// <summary>
-    /// Applies an overlay and/or scan-area edit entirely inside this process, whether it came from the
-    /// engine's panel or the page's form: validate each value against its own owner (the
+    /// Applies an overlay and/or scan-area edit entirely inside this process, from the page's form: validate each value against its own owner (the
     /// <c>Overlay*</c> classes and <see cref="RoiScales"/>),
-    /// rebuild the live overlay from a clean base, republish the effective spec, and only then persist —
+    /// rebuild the live overlay from a clean base, and only then persist —
     /// so a failed rebuild leaves neither the running overlay nor config.json ahead of the other. One
-    /// apply at a time: the panel and the page reach this from different threads.
+    /// apply at a time.
     /// </summary>
     /// <returns>Null when applied (or nothing changed); otherwise why the edit was refused, and nothing changed.</returns>
     private async Task<string?> ApplyAsync(SettingsEdits edits, IPluginServices services, CancellationToken ct)
@@ -410,10 +376,8 @@ public sealed class SignaturePlugin : IOcrxPlugin
         var next = new SettingsValues(shape, font, color, opacity, position, scale, roiScale);
         if (next == current)
         {
-            // Nothing actually changed — a same-value re-apply. Republish so the panel reflects the
-            // current value, but do not rebuild — tearing down and re-drawing the overlay for a no-op
-            // change would flicker it.
-            await services.PublishSettingsAsync(BuildSpec(config), ct);
+            // Nothing actually changed — a same-value re-apply. Do not rebuild: tearing down and
+            // re-drawing the overlay for a no-op change would flicker it.
             return null;
         }
 
@@ -429,14 +393,9 @@ public sealed class SignaturePlugin : IOcrxPlugin
         Store(edited, next);
         OverlayStyle.Apply(edited);
 
-        // Rebuild and republish against the edited clone *before* committing anything to _config, so a
-        // failure in either call leaves _config's in-memory values and the on-disk file agreeing on the
-        // previous ones rather than half-advanced. The one state this cannot hold is the live overlay:
-        // RebuildOutputsAsync swaps the running sinks first, so if PublishSettingsAsync then throws the
-        // overlay shows the new values while config and the panel still read the old ones. That heals
-        // on the next apply — _config is still the old values, so a change branch fires again — and
-        // undoing it would mean a rollback inside the host's rebuild, which is not worth it for a
-        // window this narrow.
+        // Rebuild against the edited clone *before* committing anything to _config, so a failure leaves
+        // _config's in-memory values and the on-disk file agreeing on the previous ones rather than
+        // half-advanced.
         if (overlayChanged)
         {
             await services.RebuildOutputsAsync(edited, ct);
@@ -448,8 +407,6 @@ public sealed class SignaturePlugin : IOcrxPlugin
             // forces the very next tick's reading through even if it is identical to the last one shown.
             Volatile.Write(ref _redrawPending, 1);
         }
-
-        await services.PublishSettingsAsync(BuildSpec(edited), ct);
 
         // The scan area only moves the engine's crop, never the overlay, so it is pushed on its own and
         // never rebuilds anything. A failed push is retried by the tick loop like a FOV change's.
@@ -517,8 +474,7 @@ public sealed class SignaturePlugin : IOcrxPlugin
     }
 
     /// <summary>
-    /// The page's form: the same settings as <see cref="BuildSpec"/>, from the same option lists and
-    /// bounds, in the same two groups. Size, opacity and scan area are sliders (an int field with both a
+    /// The page's form, from each setting's own option list and bounds, in two groups. Size, opacity and scan area are sliders (an int field with both a
     /// min and a max) moving in whole percent, so every value a config may already hold is on the grid.
     /// </summary>
     internal IReadOnlyList<FormField> CurrentFields()
@@ -547,35 +503,7 @@ public sealed class SignaturePlugin : IOcrxPlugin
             ]),
         ];
 
-        static IReadOnlyList<SelectOption> Options(IReadOnlyList<SettingsOption> options) =>
-            [.. options.Select(option => new SelectOption(option.Value, option.Label))];
-    }
-
-    /// <summary>
-    /// Builds the effective spec, in the page form's order: the SELECT fields take their options straight
-    /// from each setting's own <c>Options</c> list so they cannot drift from what can actually be applied,
-    /// and every value is the config's current one in canonical form; size, opacity and scan area are
-    /// INTs bounded by their owners (which the engine draws as sliders).
-    /// </summary>
-    private static SettingsSpec BuildSpec(SignaturePluginConfig config)
-    {
-        var values = SettingsValues.From(config);
-        return new([
-            Select(ShapeSettingId, "Shape", values.Shape, OverlayShapes.Options, "Overlay"),
-            Select(FontSettingId, "Font", values.Font, OverlayFonts.Options, "Overlay"),
-            Select(ColorSettingId, "Colours", values.Color, OverlayColors.Options, "Overlay"),
-            Percent(ScaleSettingId, "Size (%)", values.Scale, OverlayScales.Min, OverlayScales.Max, "Overlay"),
-            Percent(OpacitySettingId, "Opacity (%)", values.Opacity, OverlayOpacities.Min, OverlayOpacities.Max, "Overlay"),
-            Select(PositionSettingId, "Position", values.Position, OverlayPositions.Options, "Overlay"),
-            Percent(RoiScaleSettingId, "Scan area (%)", values.RoiScale, RoiScales.Min, RoiScales.Max, "Detection"),
-        ]);
-
-        static SettingsField Select(string id, string label, string value, IReadOnlyList<SettingsOption> options, string group) =>
-            new(Id: id, Label: label, Type: SettingsFieldType.Select, Value: value, Options: options, Group: group);
-
-        static SettingsField Percent(string id, string label, int value, int min, int max, string group) =>
-            new(Id: id, Label: label, Type: SettingsFieldType.Int,
-                Value: value.ToString(CultureInfo.InvariantCulture), Min: min, Max: max, Group: group);
+        static IReadOnlyList<SelectOption> Options(IReadOnlyList<SelectOption> options) => options;
     }
 
     public void OnSessionEvent(SessionEvent evt)

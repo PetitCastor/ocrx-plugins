@@ -5,9 +5,8 @@ namespace ItemTrackerPlugin.Page;
 
 /// <summary>
 /// The page's Settings tab, on the plugin's side: carries out what the tab asks (<see cref="ViewCommand"/>)
-/// and sends it what is in effect (<see cref="SettingsMessage"/>). It edits the same settings.json as the
-/// engine's Settings panel, through the same <see cref="TrackerOptions"/> calls, so an edit from either
-/// side is the same edit; <see cref="PageSettingsBackend.SettingsChanged"/> tells the panel.
+/// and sends it what is in effect (<see cref="SettingsMessage"/>). It edits settings.json through the
+/// <see cref="TrackerOptions"/> calls.
 /// <para>
 /// Each request runs off the caller's thread and never throws: an action that fails says so in the tab
 /// and in the plugin's log, and the values shown fall back to those in effect. A long action asked for
@@ -216,7 +215,6 @@ internal sealed class PageSettings : IAsyncDisposable
         {
             // Whether or not it got as far as the rebuild, what the plugin reads from may have moved.
             _backend.LogSourceChanged();
-            _backend.SettingsChanged();
             Update(a => a with { Rebuilding = false, LogsNote = note, SavedRequest = request });
             Publish();
             _ = FindLastReset();

@@ -1,4 +1,5 @@
 using Ocrx.Sdk;
+using Ocrx.Sdk.Forms;
 
 namespace SignaturePlugin;
 
@@ -23,11 +24,11 @@ internal static class OverlayFonts
     /// generated from, so the projected option list can never drift from what <see cref="Apply"/>
     /// understands.
     /// </summary>
-    public static readonly IReadOnlyList<SettingsOption> Options =
+    public static readonly IReadOnlyList<SelectOption> Options =
     [
-        new SettingsOption(Default, "Default (Segoe UI)"),
-        new SettingsOption(Rajdhani, "Rajdhani"),
-        new SettingsOption(PressStart, "Press Start 2P"),
+        new SelectOption(Default, "Default (Segoe UI)"),
+        new SelectOption(Rajdhani, "Rajdhani"),
+        new SelectOption(PressStart, "Press Start 2P"),
     ];
 
     /// <summary>The font value in canonical form: trimmed and lower-cased, a null/blank reading as

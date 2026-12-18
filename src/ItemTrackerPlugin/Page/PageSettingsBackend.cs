@@ -20,9 +20,6 @@ internal sealed class PageSettingsBackend
     /// <summary>When the item names and the place list were last downloaded, null for never.</summary>
     public required Func<(DateTimeOffset? Items, DateTimeOffset? Places)> WikiTimes { get; init; }
 
-    /// <summary>A value in effect changed: the engine's Settings panel should show it.</summary>
-    public required Action SettingsChanged { get; init; }
-
     /// <summary>The log folder may have changed: anything read from the old one is stale.</summary>
     public required Action LogSourceChanged { get; init; }
 

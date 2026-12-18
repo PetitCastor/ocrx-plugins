@@ -30,7 +30,6 @@ internal sealed class FlakyRoiServices(FakePluginServices inner, int failures) :
     public void EmitCleared(DateTime timestamp, string plugin) => inner.EmitCleared(timestamp, plugin);
     public Task<string?> DumpFrameAsync(RoiRect? roi, string prefix, CancellationToken ct) => inner.DumpFrameAsync(roi, prefix, ct);
     public Task<OcrRegionResult?> ReadRoiAsync(RoiSubscription roi, CancellationToken ct) => inner.ReadRoiAsync(roi, ct);
-    public Task PublishSettingsAsync(SettingsSpec spec, CancellationToken ct = default) => inner.PublishSettingsAsync(spec, ct);
     public Task RebuildOutputsAsync(PluginConfig config, CancellationToken ct = default) => inner.RebuildOutputsAsync(config, ct);
     public void Log(string message) => inner.Log(message);
     public void LogVerbose(string message) => inner.LogVerbose(message);

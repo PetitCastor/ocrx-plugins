@@ -1,5 +1,6 @@
 using Ocrx.Contracts;
 using Ocrx.Sdk;
+using Ocrx.Sdk.Forms;
 using Ocrx.Sdk.Testing;
 using Xunit;
 
@@ -12,7 +13,7 @@ namespace SignaturePlugin.Tests;
 public class SignaturePluginSettingsTests
 {
     [Fact]
-    public async Task Connect_projects_every_setting_carrying_the_current_values()
+    public async Task Connect_publishes_every_setting_carrying_the_current_values()
     {
         var (config, path) = TempConfig("""
             "overlayFont": "rajdhani",
@@ -22,40 +23,11 @@ public class SignaturePluginSettingsTests
 
         await plugin.OnConnectedAsync(services, default);
 
-        var fields = Assert.Single(services.Published).Fields;
         Assert.Equal(
-            ["overlayShape", "overlayFont", "overlayColor", "overlayScale", "overlayOpacity", "position", "roiScale"],
-            fields.Select(field => field.Id));
-
-        // Options come straight from each setting's owner, so the panel can never offer a value Apply rejects.
-        AssertSelect(fields, "overlayShape", OverlayShapes.Default, ["default", "rounded", "square"]);
-        AssertSelect(fields, "overlayFont", OverlayFonts.Rajdhani, ["default", "rajdhani", "pressstart2p"]);
-        AssertSelect(fields, "overlayColor", OverlayColors.Default, ["default", "citizen", "retro"]);
-
-        var opacity = fields.Single(field => field.Id == "overlayOpacity");
-        Assert.Equal(SettingsFieldType.Int, opacity.Type);
-        Assert.Equal("88", opacity.Value);
-        Assert.Equal(0, opacity.Min);
-        Assert.Equal(100, opacity.Max);
-
-        var position = fields.Single(field => field.Id == "position");
-        Assert.Equal(SettingsFieldType.Select, position.Type);
-        Assert.Equal(OverlayPositions.TopCenter, position.Value);
-        Assert.NotNull(position.Options);
-        Assert.Equal(9, position.Options.Count);
-
-        // The size is a bounded INT — what the engine draws as a slider — carrying the current percentage.
-        var size = fields.Single(field => field.Id == "overlayScale");
-        Assert.Equal(SettingsFieldType.Int, size.Type);
-        Assert.Equal("100", size.Value);
-        Assert.Equal(50, size.Min);
-        Assert.Equal(100, size.Max);
-
-        var scanArea = fields.Single(field => field.Id == "roiScale");
-        Assert.Equal(SettingsFieldType.Int, scanArea.Type);
-        Assert.Equal("100", scanArea.Value);
-        Assert.Equal(100, scanArea.Min);
-        Assert.Equal(200, scanArea.Max);
+            ("default", "rajdhani", "default", "100", "88", OverlayPositions.TopCenter, "100"),
+            (Value(services, "overlayShape"), Value(services, "overlayFont"), Value(services, "overlayColor"),
+             Value(services, "overlayScale"), Value(services, "overlayOpacity"), Value(services, "position"),
+             Value(services, "roiScale")));
     }
 
     [Fact]
@@ -65,17 +37,17 @@ public class SignaturePluginSettingsTests
         var plugin = new SignaturePlugin(null, config, path);
         var services = new FakePluginServices();
 
-        await plugin.OnApplySettings(ApplyValue("roiScale", "150"), services, default);
+        await Apply(plugin, services, "roiScale", "150");
 
         var pushed = Assert.Single(Assert.Single(services.UpdatedRois));
         Assert.Equal(new RoiRect(1264, 443, 105, 66), pushed.Rect);
         Assert.Equal(Rois.Counter.Scale, pushed.Scale);
         Assert.Same(services.UpdatedRois[0], plugin.Rois);
         Assert.Empty(services.Rebuilt); // the overlay window is not torn down for a crop change
-        Assert.Equal("150", Assert.Single(services.Published).Fields.Single(f => f.Id == "roiScale").Value);
+        Assert.Equal("150", Value(services, "roiScale"));
         Assert.Equal(150, PluginConfig.Load<SignaturePluginConfig>(path).RoiScale);
 
-        await plugin.OnApplySettings(ApplyValue("roiScale", "100"), services, default);
+        await Apply(plugin, services, "roiScale", "100");
         Assert.Equal(Rois.Counter, Assert.Single(services.UpdatedRois[1]));
     }
 
@@ -101,10 +73,9 @@ public class SignaturePluginSettingsTests
         var plugin = new SignaturePlugin(null, config, path);
         var services = new FakePluginServices();
 
-        await plugin.OnApplySettings(ApplyValue("roiScale", value), services, default);
+        await Apply(plugin, services, "roiScale", value);
 
         Assert.Empty(services.UpdatedRois);
-        Assert.Empty(services.Published);
         Assert.Equal(100, PluginConfig.Load<SignaturePluginConfig>(path).RoiScale);
     }
 
@@ -115,13 +86,13 @@ public class SignaturePluginSettingsTests
         var plugin = new SignaturePlugin(null, config, path);
         var services = new FakePluginServices();
 
-        await plugin.OnApplySettings(ApplyScale("50"), services, default);
+        await Apply(plugin, services, "overlayScale", "50");
 
         var rebuilt = Overlay(Assert.IsType<SignaturePluginConfig>(Assert.Single(services.Rebuilt)));
         Assert.Equal(210, rebuilt.Width);
         Assert.Equal(44, rebuilt.Height);
         Assert.Equal(12, rebuilt.FontSize);
-        Assert.Equal("50", ScaleField(services).Value);
+        Assert.Equal("50", Value(services, "overlayScale"));
 
         // The base overlay on disk keeps its full size, so moving the slider back up restores it.
         var reloaded = PluginConfig.Load<SignaturePluginConfig>(path);
@@ -129,7 +100,7 @@ public class SignaturePluginSettingsTests
         Assert.Equal(560, Overlay(reloaded).Width);
         Assert.Equal(88, Overlay(reloaded).Height);
 
-        await plugin.OnApplySettings(ApplyScale("100"), services, default);
+        await Apply(plugin, services, "overlayScale", "100");
         Assert.Equal(420, Overlay((SignaturePluginConfig)services.Rebuilt[1]).Width);
         Assert.Equal(88, Overlay((SignaturePluginConfig)services.Rebuilt[1]).Height);
     }
@@ -146,10 +117,9 @@ public class SignaturePluginSettingsTests
         var plugin = new SignaturePlugin(null, config, path);
         var services = new FakePluginServices();
 
-        await plugin.OnApplySettings(ApplyScale(value), services, default);
+        await Apply(plugin, services, "overlayScale", value);
 
         Assert.Empty(services.Rebuilt);
-        Assert.Empty(services.Published);
         Assert.Equal(100, PluginConfig.Load<SignaturePluginConfig>(path).OverlayScale);
     }
 
@@ -160,8 +130,8 @@ public class SignaturePluginSettingsTests
         var plugin = new SignaturePlugin(null, config, path);
         var services = new FakePluginServices();
 
-        await plugin.OnApplySettings(ApplyScale("50"), services, default);
-        await plugin.OnApplySettings(ApplyFont(OverlayFonts.Rajdhani), services, default);
+        await Apply(plugin, services, "overlayScale", "50");
+        await Apply(plugin, services, "overlayFont", OverlayFonts.Rajdhani);
 
         var rebuilt = Overlay((SignaturePluginConfig)services.Rebuilt[1]);
         Assert.Equal(225, rebuilt.Width); // Rajdhani's 450 at 50%, not the default pill's 210
@@ -175,7 +145,7 @@ public class SignaturePluginSettingsTests
         var plugin = new SignaturePlugin(null, config, path);
         var services = new FakePluginServices();
 
-        await plugin.OnApplySettings(ApplyFont(OverlayFonts.Rajdhani), services, default);
+        await Apply(plugin, services, "overlayFont", OverlayFonts.Rajdhani);
 
         // Live rebuild carries the styled overlay...
         var rebuilt = Assert.IsType<SignaturePluginConfig>(Assert.Single(services.Rebuilt));
@@ -183,7 +153,7 @@ public class SignaturePluginSettingsTests
         Assert.Equal(76, Overlay(rebuilt).Height);
 
         // ...the panel gets the new value...
-        Assert.Equal(OverlayFonts.Rajdhani, PublishedField(services, "overlayFont").Value);
+        Assert.Equal(OverlayFonts.Rajdhani, Value(services, "overlayFont"));
 
         // ...and only the font id persists: the base overlay preset is untouched on disk, so a later
         // switch has a clean preset to rebuild from.
@@ -200,8 +170,8 @@ public class SignaturePluginSettingsTests
         var plugin = new SignaturePlugin(null, config, path);
         var services = new FakePluginServices();
 
-        await plugin.OnApplySettings(ApplyFont(OverlayFonts.Rajdhani), services, default);
-        await plugin.OnApplySettings(ApplyFont(OverlayFonts.Default), services, default);
+        await Apply(plugin, services, "overlayFont", OverlayFonts.Rajdhani);
+        await Apply(plugin, services, "overlayFont", OverlayFonts.Default);
 
         Assert.Equal(2, services.Rebuilt.Count);
         Assert.Equal("Rajdhani SemiBold", Overlay((SignaturePluginConfig)services.Rebuilt[0]).FontFamily);
@@ -218,9 +188,9 @@ public class SignaturePluginSettingsTests
         var plugin = new SignaturePlugin(null, config, path);
         var services = new FakePluginServices();
 
-        await plugin.OnApplySettings(ApplyValue("overlayShape", "rounded"), services, default);
-        await plugin.OnApplySettings(ApplyValue("overlayShape", "square"), services, default);
-        await plugin.OnApplySettings(ApplyValue("overlayShape", "default"), services, default);
+        await Apply(plugin, services, "overlayShape", "rounded");
+        await Apply(plugin, services, "overlayShape", "square");
+        await Apply(plugin, services, "overlayShape", "default");
 
         Assert.Equal([6, 0, 16], services.Rebuilt.Select(rebuilt => Overlay((SignaturePluginConfig)rebuilt).CornerRadius));
         Assert.Equal(OverlayShapes.Default, PluginConfig.Load<SignaturePluginConfig>(path).OverlayShape);
@@ -233,7 +203,7 @@ public class SignaturePluginSettingsTests
         var plugin = new SignaturePlugin(null, config, path);
         var services = new FakePluginServices();
 
-        await plugin.OnApplySettings(ApplyValue("overlayColor", "citizen"), services, default);
+        await Apply(plugin, services, "overlayColor", "citizen");
 
         var rebuilt = Overlay(Assert.IsType<SignaturePluginConfig>(Assert.Single(services.Rebuilt)));
         Assert.Equal(("#B8F2FF", "#071D2B", "#32BDE6", 2),
@@ -248,10 +218,10 @@ public class SignaturePluginSettingsTests
         var plugin = new SignaturePlugin(null, config, path);
         var services = new FakePluginServices();
 
-        await plugin.OnApplySettings(ApplyValue("overlayOpacity", "50"), services, default);
+        await Apply(plugin, services, "overlayOpacity", "50");
 
         Assert.Equal(128, Overlay(Assert.IsType<SignaturePluginConfig>(Assert.Single(services.Rebuilt))).BackgroundAlpha);
-        Assert.Equal("50", PublishedField(services, "overlayOpacity").Value);
+        Assert.Equal("50", Value(services, "overlayOpacity"));
         Assert.Equal(50, PluginConfig.Load<SignaturePluginConfig>(path).OverlayOpacity);
     }
 
@@ -266,10 +236,9 @@ public class SignaturePluginSettingsTests
         var plugin = new SignaturePlugin(null, config, path);
         var services = new FakePluginServices();
 
-        await plugin.OnApplySettings(ApplyValue("overlayOpacity", value), services, default);
+        await Apply(plugin, services, "overlayOpacity", value);
 
         Assert.Empty(services.Rebuilt);
-        Assert.Empty(services.Published);
         Assert.Equal(OverlayOpacities.Default, PluginConfig.Load<SignaturePluginConfig>(path).OverlayOpacity);
     }
 
@@ -287,9 +256,9 @@ public class SignaturePluginSettingsTests
         var services = new FakePluginServices();
 
         await plugin.OnConnectedAsync(services, default);
-        Assert.Equal(OverlayFonts.Default, PublishedField(services, "overlayFont").Value);
+        Assert.Equal(OverlayFonts.Default, Value(services, "overlayFont"));
 
-        await plugin.OnApplySettings(ApplyValue("overlayShape", "square"), services, default);
+        await Apply(plugin, services, "overlayShape", "square");
 
         Assert.Equal("Segoe UI", Overlay(Assert.IsType<SignaturePluginConfig>(Assert.Single(services.Rebuilt))).FontFamily);
         Assert.Equal(OverlayFonts.Default, PluginConfig.Load<SignaturePluginConfig>(path).OverlayFont);
@@ -302,12 +271,12 @@ public class SignaturePluginSettingsTests
         var plugin = new SignaturePlugin(null, config, path);
         var services = new FakePluginServices();
 
-        await plugin.OnApplySettings(ApplyFont(OverlayFonts.Rajdhani), services, default);
+        await Apply(plugin, services, "overlayFont", OverlayFonts.Rajdhani);
 
         // No rebuild — re-drawing the overlay for a no-op change would flicker it — but the panel is
         // still refreshed with the current value.
         Assert.Empty(services.Rebuilt);
-        Assert.Equal(OverlayFonts.Rajdhani, PublishedField(services, "overlayFont").Value);
+        Assert.Equal(OverlayFonts.Rajdhani, Value(services, "overlayFont"));
     }
 
     [Fact]
@@ -328,7 +297,7 @@ public class SignaturePluginSettingsTests
         var config = PluginConfig.Load<SignaturePluginConfig>(path);
         var plugin = new SignaturePlugin(null, config, path);
 
-        await plugin.OnApplySettings(ApplyValue("overlayColor", "retro"), new FakePluginServices(), default);
+        await Apply(plugin, new FakePluginServices(), "overlayColor", "retro");
 
         var reloaded = PluginConfig.Load<SignaturePluginConfig>(path);
         Assert.Equal(OverlayColors.Retro, reloaded.OverlayColor);
@@ -357,10 +326,9 @@ public class SignaturePluginSettingsTests
         var plugin = new SignaturePlugin(null, config, path);
         var services = new FakePluginServices();
 
-        await plugin.OnApplySettings(ApplyValue(id, blank), services, default);
+        await Apply(plugin, services, id, blank);
 
         Assert.Empty(services.Rebuilt);
-        Assert.Empty(services.Published);
         var reloaded = PluginConfig.Load<SignaturePluginConfig>(path);
         Assert.Equal((OverlayShapes.Square, OverlayFonts.Rajdhani, OverlayColors.Retro),
             (reloaded.OverlayShape, reloaded.OverlayFont, reloaded.OverlayColor));
@@ -373,13 +341,11 @@ public class SignaturePluginSettingsTests
         var plugin = new SignaturePlugin(null, config, path);
         var services = new FakePluginServices();
 
-        await plugin.OnApplySettings(ApplyFont("comic"), services, default);
+        await Apply(plugin, services, "overlayFont", "comic");
 
         Assert.Empty(services.Rebuilt);
-        Assert.Empty(services.Published);
         Assert.Equal(OverlayFonts.Rajdhani, config.OverlayFont);
         Assert.Equal(OverlayFonts.Rajdhani, PluginConfig.Load<SignaturePluginConfig>(path).OverlayFont);
-        Assert.Contains(services.Logs, line => line.Contains("comic"));
     }
 
     [Theory]
@@ -391,10 +357,9 @@ public class SignaturePluginSettingsTests
         var plugin = new SignaturePlugin(null, config, path);
         var services = new FakePluginServices();
 
-        await plugin.OnApplySettings(ApplyValue(id, value), services, default);
+        await Apply(plugin, services, id, value);
 
         Assert.Empty(services.Rebuilt);
-        Assert.Empty(services.Published);
         Assert.Empty(services.Logs);
         Assert.Equal(OverlayFonts.Default, config.OverlayFont);
     }
@@ -406,11 +371,11 @@ public class SignaturePluginSettingsTests
         var plugin = new SignaturePlugin(null, config, path);
         var services = new FakePluginServices();
 
-        await plugin.OnApplySettings(ApplyPosition("bottomright"), services, default);
+        await Apply(plugin, services, "position", "bottomright");
 
         var rebuilt = Assert.IsType<SignaturePluginConfig>(Assert.Single(services.Rebuilt));
         Assert.Equal(OverlayAnchor.BottomRight, Overlay(rebuilt).Anchor);
-        Assert.Equal("bottomright", PositionField(services).Value);
+        Assert.Equal("bottomright", Value(services, "position"));
 
         var reloaded = PluginConfig.Load<SignaturePluginConfig>(path);
         Assert.Equal("bottomright", reloaded.Position);
@@ -423,65 +388,10 @@ public class SignaturePluginSettingsTests
         var plugin = new SignaturePlugin(null, config, path);
         var services = new FakePluginServices();
 
-        await plugin.OnApplySettings(ApplyPosition("offscreen"), services, default);
+        await Apply(plugin, services, "position", "offscreen");
 
         Assert.Empty(services.Rebuilt);
-        Assert.Empty(services.Published);
         Assert.Equal(OverlayPositions.TopCenter, config.Position);
-        Assert.Contains(services.Logs, line => line.Contains("offscreen"));
-    }
-
-    [Fact]
-    public async Task Font_and_position_valid_in_one_batch_apply_together_and_rebuild_once()
-    {
-        var (config, path) = TempConfig();
-        var plugin = new SignaturePlugin(null, config, path);
-        var services = new FakePluginServices();
-
-        await plugin.OnApplySettings(ApplyBoth(OverlayFonts.Rajdhani, "bottomright"), services, default);
-
-        var rebuilt = Assert.IsType<SignaturePluginConfig>(Assert.Single(services.Rebuilt));
-        Assert.Equal("Rajdhani SemiBold", Overlay(rebuilt).FontFamily);
-        Assert.Equal(OverlayAnchor.BottomRight, Overlay(rebuilt).Anchor);
-
-        Assert.Equal(OverlayFonts.Rajdhani, PublishedField(services, "overlayFont").Value);
-        Assert.Equal("bottomright", PositionField(services).Value);
-
-        var reloaded = PluginConfig.Load<SignaturePluginConfig>(path);
-        Assert.Equal(OverlayFonts.Rajdhani, reloaded.OverlayFont);
-        Assert.Equal("bottomright", reloaded.Position);
-    }
-
-    [Fact]
-    public async Task An_invalid_font_alongside_a_valid_position_aborts_both_edits()
-    {
-        var (config, path) = TempConfig(RajdhaniFont);
-        var plugin = new SignaturePlugin(null, config, path);
-        var services = new FakePluginServices();
-
-        await plugin.OnApplySettings(ApplyBoth("comic", "bottomright"), services, default);
-
-        Assert.Empty(services.Rebuilt);
-        Assert.Empty(services.Published);
-        Assert.Equal(OverlayFonts.Rajdhani, config.OverlayFont);
-        Assert.Equal(OverlayPositions.TopCenter, config.Position);
-        Assert.Contains(services.Logs, line => line.Contains("comic"));
-    }
-
-    [Fact]
-    public async Task A_valid_font_alongside_an_invalid_position_aborts_both_edits()
-    {
-        var (config, path) = TempConfig(RajdhaniFont);
-        var plugin = new SignaturePlugin(null, config, path);
-        var services = new FakePluginServices();
-
-        await plugin.OnApplySettings(ApplyBoth(OverlayFonts.PressStart, "offscreen"), services, default);
-
-        Assert.Empty(services.Rebuilt);
-        Assert.Empty(services.Published);
-        Assert.Equal(OverlayFonts.Rajdhani, config.OverlayFont);
-        Assert.Equal(OverlayPositions.TopCenter, config.Position);
-        Assert.Contains(services.Logs, line => line.Contains("offscreen"));
     }
 
     [Fact]
@@ -491,7 +401,7 @@ public class SignaturePluginSettingsTests
         var plugin = new SignaturePlugin(null, config, path);
         var services = new FakePluginServices();
 
-        await plugin.OnApplySettings(ApplyPosition("bottomright"), services, default);
+        await Apply(plugin, services, "position", "bottomright");
 
         var rebuilt = Assert.IsType<SignaturePluginConfig>(Assert.Single(services.Rebuilt));
         // The font and the box it sizes survive a position-only change...
@@ -515,7 +425,7 @@ public class SignaturePluginSettingsTests
         await plugin.OnTickAsync(Tick("3600", services), default);
         Assert.Single(services.Emitted);
 
-        await plugin.OnApplySettings(ApplyFont(OverlayFonts.Rajdhani), services, default);
+        await Apply(plugin, services, "overlayFont", OverlayFonts.Rajdhani);
 
         // Same signature as before the apply. Without clearing the dedupe cache after the rebuild,
         // EmitObservation would see it as unchanged and skip emitting — leaving the freshly rebuilt
@@ -532,34 +442,28 @@ public class SignaturePluginSettingsTests
         "overlayFont": "rajdhani",
         """;
 
-    private static ApplySettings ApplyFont(string font) => new([new SettingsValue("overlayFont", font)]);
+    private static readonly HashSet<string> IntFields = ["overlayScale", "overlayOpacity", "roiScale"];
 
-    private static ApplySettings ApplyValue(string id, string value) => new([new SettingsValue(id, value)]);
+    private static int _seq;
 
-    private static ApplySettings ApplyScale(string percent) => new([new SettingsValue("overlayScale", percent)]);
-
-    private static ApplySettings ApplyPosition(string position) => new([new SettingsValue("position", position)]);
-
-    private static ApplySettings ApplyBoth(string font, string position) =>
-        new([new SettingsValue("overlayFont", font), new SettingsValue("position", position)]);
-
-    private static SettingsField PublishedField(FakePluginServices services, string id) =>
-        Assert.Single(services.Published).Fields.Single(field => field.Id == id);
-
-    private static void AssertSelect(IReadOnlyList<SettingsField> fields, string id, string value, string[] options)
+    /// <summary>One edit committed on the page's form, as the page sends it.</summary>
+    private static Task Apply(SignaturePlugin plugin, FakePluginServices services, string field, string value)
     {
-        var field = fields.Single(f => f.Id == id);
-        Assert.Equal(SettingsFieldType.Select, field.Type);
-        Assert.Equal(value, field.Value);
-        Assert.NotNull(field.Options);
-        Assert.Equal(options, field.Options.Select(option => option.Value));
+        var json = IntFields.Contains(field) && int.TryParse(value, out var number)
+            ? number.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            : System.Text.Json.JsonSerializer.Serialize(value);
+        return services.SendPageMessageAsync(plugin,
+            $$"""{"type":"ocrx.settings.edit","page":"t","seq":{{Interlocked.Increment(ref _seq)}},"field":"{{field}}","value":{{json}}}""");
     }
 
-    private static SettingsField ScaleField(FakePluginServices services) =>
-        Assert.Single(services.Published).Fields.Single(field => field.Id == "overlayScale");
-
-    private static SettingsField PositionField(FakePluginServices services) =>
-        Assert.Single(services.Published).Fields.Single(field => field.Id == "position");
+    /// <summary>The value the page's form shows for a field, as text.</summary>
+    private static string Value(FakePluginServices services, string id)
+    {
+        var message = services.PageState.Select(m => System.Text.Json.Nodes.JsonNode.Parse(m)!)
+            .Last(m => m["type"]?.GetValue<string>() == SettingsPage.FieldsMessageType);
+        return message["fields"]!.AsArray().SelectMany(g => g!["fields"]!.AsArray())
+            .Single(f => f!["id"]!.GetValue<string>() == id)!["value"]!.ToString();
+    }
 
     // The path string exactly as persisted on disk, before Load resolves it against the config dir —
     // so a test can prove Save wrote the relative spelling back rather than an absolute path.
