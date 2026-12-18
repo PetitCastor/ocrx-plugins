@@ -1,6 +1,42 @@
 {
   "fields": [
     {
+      "id": "overlayShape",
+      "label": "Shape",
+      "type": 0,
+      "value": "default",
+      "options": [
+        { "value": "default", "label": "Default" },
+        { "value": "rounded", "label": "Rounded corners" },
+        { "value": "square", "label": "Square corners" }
+      ],
+      "group": "Overlay"
+    },
+    {
+      "id": "overlayFont",
+      "label": "Font",
+      "type": 0,
+      "value": "default",
+      "options": [
+        { "value": "default", "label": "Default (Segoe UI)" },
+        { "value": "rajdhani", "label": "Rajdhani" },
+        { "value": "pressstart2p", "label": "Press Start 2P" }
+      ],
+      "group": "Overlay"
+    },
+    {
+      "id": "overlayColor",
+      "label": "Colours",
+      "type": 0,
+      "value": "default",
+      "options": [
+        { "value": "default", "label": "Default" },
+        { "value": "citizen", "label": "Star Citizen" },
+        { "value": "retro", "label": "Retro" }
+      ],
+      "group": "Overlay"
+    },
+    {
       "id": "overlayScale",
       "label": "Size (%)",
       "type": 2,
@@ -10,15 +46,12 @@
       "group": "Overlay"
     },
     {
-      "id": "overlayTheme",
-      "label": "Theme",
-      "type": 0,
-      "value": "default",
-      "options": [
-        { "value": "default", "label": "Default" },
-        { "value": "citizen", "label": "Star Citizen" },
-        { "value": "retro", "label": "Retro" }
-      ],
+      "id": "overlayOpacity",
+      "label": "Opacity (%)",
+      "type": 2,
+      "value": "88",
+      "min": 0,
+      "max": 100,
       "group": "Overlay"
     },
     {

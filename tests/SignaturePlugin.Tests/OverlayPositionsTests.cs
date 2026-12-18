@@ -30,14 +30,14 @@ public class OverlayPositionsTests
         Assert.Equal(OverlayAnchor.TopCenter, overlay.Anchor);
     }
 
+    /// <summary>A position hand-typed into config.json that this version does not know falls back to
+    /// Top Center instead of stopping the plugin at startup.</summary>
     [Fact]
-    public void UnknownPosition_ExplainsTheSupportedValues()
+    public void UnknownPosition_FallsBackToTopCenter()
     {
-        var error = Assert.Throws<ArgumentException>(() => Apply("offscreen"));
-
-        Assert.Contains("Unsupported position 'offscreen'", error.Message);
-        Assert.Contains("topleft", error.Message);
-        Assert.Contains("bottomright", error.Message);
+        Assert.Equal(OverlayAnchor.TopCenter, Apply("offscreen").Anchor);
+        Assert.Equal(OverlayPositions.TopCenter, OverlayPositions.Resolve("offscreen"));
+        Assert.False(OverlayPositions.IsKnown(OverlayPositions.Normalize("offscreen")));
     }
 
     private static OverlaySpec Apply(string position)

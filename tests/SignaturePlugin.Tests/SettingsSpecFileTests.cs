@@ -7,8 +7,40 @@ namespace SignaturePlugin.Tests;
 public class SettingsSpecFileTests
 {
     [Fact]
-    public void ShippedSpec_ThemeOptions_MatchTheLiveOptions() =>
-        AssertOptionsMatch("overlayTheme", OverlayThemes.Options);
+    public void ShippedSpec_ShapeOptions_MatchTheLiveOptions() =>
+        AssertOptionsMatch("overlayShape", OverlayShapes.Options);
+
+    [Fact]
+    public void ShippedSpec_FontOptions_MatchTheLiveOptions() =>
+        AssertOptionsMatch("overlayFont", OverlayFonts.Options);
+
+    [Fact]
+    public void ShippedSpec_ColorOptions_MatchTheLiveOptions() =>
+        AssertOptionsMatch("overlayColor", OverlayColors.Options);
+
+    [Fact]
+    public void ShippedSpec_Opacity_MatchesTheLiveField()
+    {
+        using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "settings-spec.json")));
+        var shipped = doc.RootElement.GetProperty("fields").EnumerateArray()
+            .Single(f => f.GetProperty("id").GetString() == "overlayOpacity");
+
+        Assert.Equal((int)SettingsFieldType.Int, shipped.GetProperty("type").GetInt32());
+        Assert.Equal("Opacity (%)", shipped.GetProperty("label").GetString());
+        Assert.Equal(OverlayOpacities.Min, shipped.GetProperty("min").GetDouble());
+        Assert.Equal(OverlayOpacities.Max, shipped.GetProperty("max").GetDouble());
+        Assert.Equal(OverlayOpacities.Default.ToString(), shipped.GetProperty("value").GetString());
+    }
+
+    [Fact]
+    public void ShippedSpec_ListsTheFieldsInTheLiveOrder()
+    {
+        using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "settings-spec.json")));
+
+        Assert.Equal(
+            ["overlayShape", "overlayFont", "overlayColor", "overlayScale", "overlayOpacity", "position", "roiScale"],
+            doc.RootElement.GetProperty("fields").EnumerateArray().Select(f => f.GetProperty("id").GetString()));
+    }
 
     [Fact]
     public void ShippedSpec_PositionOptions_MatchTheLiveOptions() =>

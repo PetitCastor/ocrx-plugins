@@ -97,7 +97,7 @@ public class ConfigDefaultsTests : IDisposable
     }
 
     [Fact]
-    public void ExistingOverlayConfig_GainsTheDefaultThemeWithoutChangingItsStyle()
+    public void ExistingOverlayConfig_GainsTheDefaultSettingsWithoutChangingItsStyle()
     {
         var path = Seed("""
             {
@@ -118,11 +118,37 @@ public class ConfigDefaultsTests : IDisposable
         var config = JsonNode.Parse(File.ReadAllText(path))!;
         var overlay = (config["outputs"] as JsonArray)![0]!["overlay"]!;
 
-        Assert.Equal(4, config["configVersion"]!.GetValue<int>());
-        Assert.Equal("default", config["overlayTheme"]!.GetValue<string>());
+        Assert.Equal(5, config["configVersion"]!.GetValue<int>());
+        Assert.Equal("default", config["overlayShape"]!.GetValue<string>());
+        Assert.Equal("default", config["overlayFont"]!.GetValue<string>());
+        Assert.Equal("default", config["overlayColor"]!.GetValue<string>());
+        Assert.Equal(88, config["overlayOpacity"]!.GetValue<int>());
         Assert.Equal("topcenter", config["position"]!.GetValue<string>());
+        Assert.Null(config["overlayTheme"]);
         Assert.Equal("#123456", overlay["foregroundColor"]!.GetValue<string>());
         Assert.Equal("#654321", overlay["backgroundColor"]!.GetValue<string>());
+    }
+
+    /// <summary>
+    /// A version 4 file that picked a theme: the seeder adds the new keys at their defaults, and the
+    /// load that follows still carries the theme over on top of them.
+    /// </summary>
+    [Fact]
+    public void AThemedVersion4Config_KeepsItsLookThroughTheSeedAndTheLoad()
+    {
+        var path = Seed("""
+            {
+              "configVersion": 4,
+              "overlayTheme": "retro",
+              "position": "bottomright",
+              "outputs": [ { "type": "overlay", "addedIn": 2, "overlay": { "template": "{cluster}" } } ]
+            }
+            """);
+
+        var config = PluginConfig.Load<SignaturePluginConfig>(path);
+
+        Assert.Equal((OverlayShapes.Square, OverlayFonts.PressStart, OverlayColors.Retro, 94, "bottomright"),
+            (config.OverlayShape, config.OverlayFont, config.OverlayColor, config.OverlayOpacity, config.Position));
     }
 
     [Fact]
@@ -165,8 +191,11 @@ public class ConfigDefaultsTests : IDisposable
 
         var config = PluginConfig.Load<SignaturePluginConfig>(path);
 
-        Assert.Equal(4, config.ConfigVersion);
-        Assert.Equal("default", config.OverlayTheme);
+        Assert.Equal(5, config.ConfigVersion);
+        Assert.Equal("default", config.OverlayShape);
+        Assert.Equal("default", config.OverlayFont);
+        Assert.Equal("default", config.OverlayColor);
+        Assert.Equal(88, config.OverlayOpacity);
         Assert.Equal("topcenter", config.Position);
         Assert.Equal(["json", "overlay"], config.Outputs.Select(output => output.Type).ToArray());
     }
