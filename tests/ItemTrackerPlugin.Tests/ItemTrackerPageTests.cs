@@ -214,14 +214,6 @@ public sealed class ItemTrackerPageTests : IDisposable
         Assert.Equal("The logs were read again.", settings["data"]!["logsNote"]!["text"]!.GetValue<string>());
     }
 
-    [Fact]
-    public void The_panel_no_longer_offers_the_window_settings()
-    {
-        var spec = ItemTracker.BuildSpec(new TrackerOptions { LogDir = "x" });
-
-        Assert.Equal([ItemTracker.LogDirSettingId, ItemTracker.WipeDateSettingId], spec.Fields.Select(f => f.Id));
-    }
-
     /// <summary>Item Tracker 1.1 wrote OpenAtStartup and Theme; such a file still loads.</summary>
     [Fact]
     public void A_settings_file_from_item_tracker_1_1_still_loads()

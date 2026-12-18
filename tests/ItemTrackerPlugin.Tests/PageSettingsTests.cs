@@ -14,7 +14,6 @@ public sealed class PageSettingsTests : IDisposable
     private readonly List<string> _posted = [];
     private readonly List<string> _logged = [];
     private readonly List<(string LogDir, DateOnly? Date)> _applied = [];
-    private int _settingsChanged;
     private int _logSourceChanged;
 
     private Func<string, DateOnly?, CancellationToken, Task> _apply;
@@ -47,7 +46,6 @@ public sealed class PageSettingsTests : IDisposable
             Rescan = ct => _rescan(ct),
             RefreshWiki = ct => _refresh(ct),
             WikiTimes = () => (null, null),
-            SettingsChanged = () => Interlocked.Increment(ref _settingsChanged),
             LogSourceChanged = () => Interlocked.Increment(ref _logSourceChanged),
             FindLastReset = (dir, ct) =>
             {
@@ -72,7 +70,6 @@ public sealed class PageSettingsTests : IDisposable
         await settings.Accept(new ViewCommand(ViewCommandKind.SaveLogSource, LogDir: @"  D:\SC\LIVE ", InceptionDate: "2026-11-20"));
 
         Assert.Equal([(@"D:\SC\LIVE", (DateOnly?)new DateOnly(2026, 11, 20))], _applied);
-        Assert.Equal(1, _settingsChanged);
         Assert.Equal(1, _logSourceChanged);
         Assert.False(Last["rebuilding"]!.GetValue<bool>());
         Assert.False(Last["logsNote"]!["error"]!.GetValue<bool>());

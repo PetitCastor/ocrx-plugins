@@ -18,7 +18,7 @@
   <ItemGroup>
     <PackageReference Include="Ocrx.Sdk" Version="3.2.0" />
     <PackageReference Include="Ocrx.Contracts" Version="3.2.0" />
-    <PackageReference Include="Ocrx.Sdk.Overlay" Version="2.11.0" />
+    <PackageReference Include="Ocrx.Sdk.Overlay" Version="3.2.0" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.1" />
     <!-- Microsoft.Data.Sqlite 10.0.0 pulls SQLitePCLRaw 2.1.11, which carries
          GHSA-2m69-gcr7-jv3q. Pin the bundle forward past the advisory. -->
@@ -46,13 +46,6 @@
   <!-- Ships beside the exe: the notices of the work the tracker draws on. -->
   <ItemGroup>
     <None Update="THIRD_PARTY.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <None Update="settings-spec.json">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
-    </None>
   </ItemGroup>
 
   <!-- Assets\ItemTracker.ico, the executable's icon, is generated from Assets\ItemTracker.svg (OCRX's

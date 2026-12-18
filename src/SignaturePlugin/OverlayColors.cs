@@ -1,4 +1,5 @@
 using Ocrx.Sdk;
+using Ocrx.Sdk.Forms;
 
 namespace SignaturePlugin;
 
@@ -19,11 +20,11 @@ internal static class OverlayColors
     /// generated from, so the projected option list can never drift from what <see cref="Apply"/>
     /// understands.
     /// </summary>
-    public static readonly IReadOnlyList<SettingsOption> Options =
+    public static readonly IReadOnlyList<SelectOption> Options =
     [
-        new SettingsOption(Default, "Default"),
-        new SettingsOption(Citizen, "Star Citizen"),
-        new SettingsOption(Retro, "Retro"),
+        new SelectOption(Default, "Default"),
+        new SelectOption(Citizen, "Star Citizen"),
+        new SelectOption(Retro, "Retro"),
     ];
 
     /// <summary>The colour value in canonical form: trimmed and lower-cased, a null/blank reading as

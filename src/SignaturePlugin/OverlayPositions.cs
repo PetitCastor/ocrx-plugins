@@ -1,4 +1,5 @@
 using Ocrx.Sdk;
+using Ocrx.Sdk.Forms;
 
 namespace SignaturePlugin;
 
@@ -13,17 +14,17 @@ internal static class OverlayPositions
     /// is generated from, so the projected option list can never drift from what <see cref="Apply"/>
     /// understands.
     /// </summary>
-    public static readonly IReadOnlyList<SettingsOption> Options =
+    public static readonly IReadOnlyList<SelectOption> Options =
     [
-        new SettingsOption("topleft", "Top Left"),
-        new SettingsOption(TopCenter, "Top Center"),
-        new SettingsOption("topright", "Top Right"),
-        new SettingsOption("middleleft", "Middle Left"),
-        new SettingsOption("center", "Center"),
-        new SettingsOption("middleright", "Middle Right"),
-        new SettingsOption("bottomleft", "Bottom Left"),
-        new SettingsOption("bottomcenter", "Bottom Center"),
-        new SettingsOption("bottomright", "Bottom Right"),
+        new SelectOption("topleft", "Top Left"),
+        new SelectOption(TopCenter, "Top Center"),
+        new SelectOption("topright", "Top Right"),
+        new SelectOption("middleleft", "Middle Left"),
+        new SelectOption("center", "Center"),
+        new SelectOption("middleright", "Middle Right"),
+        new SelectOption("bottomleft", "Bottom Left"),
+        new SelectOption("bottomcenter", "Bottom Center"),
+        new SelectOption("bottomright", "Bottom Right"),
     ];
 
     /// <summary>The position value in the canonical form <see cref="Apply"/> and <see cref="Options"/>

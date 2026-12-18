@@ -1,4 +1,5 @@
 using Ocrx.Sdk;
+using Ocrx.Sdk.Forms;
 
 namespace SignaturePlugin;
 
@@ -17,11 +18,11 @@ internal static class OverlayShapes
     /// generated from, so the projected option list can never drift from what <see cref="Apply"/>
     /// understands.
     /// </summary>
-    public static readonly IReadOnlyList<SettingsOption> Options =
+    public static readonly IReadOnlyList<SelectOption> Options =
     [
-        new SettingsOption(Default, "Default"),
-        new SettingsOption(Rounded, "Rounded corners"),
-        new SettingsOption(Square, "Square corners"),
+        new SelectOption(Default, "Default"),
+        new SelectOption(Rounded, "Rounded corners"),
+        new SelectOption(Square, "Square corners"),
     ];
 
     /// <summary>The shape value in canonical form: trimmed and lower-cased, a null/blank reading as

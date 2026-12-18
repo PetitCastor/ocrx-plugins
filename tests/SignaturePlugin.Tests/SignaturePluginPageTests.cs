@@ -6,9 +6,8 @@ using Xunit;
 
 namespace SignaturePlugin.Tests;
 
-// The settings page (OCRX 3.0.0 and later): the SDK's form, published as page state and edited from the
-// page. The engine's panel (SignaturePluginSettingsTests) stays for older engines; both apply the same
-// way, so these assert the form's fields, an edit from each control, and that the two stay in step.
+// The settings page: the SDK's form, published as page state and edited from the page. These assert
+// the form's fields and an edit from each control (SignaturePluginSettingsTests covers what an edit does).
 public class SignaturePluginPageTests
 {
     [Fact]
@@ -18,7 +17,7 @@ public class SignaturePluginPageTests
     }
 
     [Fact]
-    public async Task Connect_publishes_the_form_and_still_the_panel_spec_for_older_engines()
+    public async Task Connect_publishes_the_form()
     {
         var (config, path) = TempConfig();
         var plugin = new SignaturePlugin(null, config, path);
@@ -26,7 +25,6 @@ public class SignaturePluginPageTests
 
         await plugin.OnConnectedAsync(services, default);
 
-        Assert.Single(services.Published);
         var groups = Fields(services);
         Assert.Equal(["overlay", "detection"], groups.Select(g => g!["id"]!.GetValue<string>()));
         Assert.All(groups, g => Assert.Equal("group", g!["kind"]!.GetValue<string>()));
@@ -71,7 +69,7 @@ public class SignaturePluginPageTests
         Assert.Contains(services.SentToPage, m => m.Contains("\"error\":null", StringComparison.Ordinal));
         Assert.Single(services.Rebuilt);
         Assert.Equal(75, PluginConfig.Load<SignaturePluginConfig>(path).OverlayScale);
-        Assert.Equal("75", services.Published[^1].Fields.Single(f => f.Id == "overlayScale").Value);
+        Assert.Equal(75, Field(services, "overlayScale")["value"]!.GetValue<int>());
         Assert.Equal(75, Field(services, "overlayScale")["value"]!.GetValue<int>());
     }
 
@@ -131,7 +129,6 @@ public class SignaturePluginPageTests
         Assert.DoesNotContain(services.SentToPage, m => m.Contains("\"error\":null", StringComparison.Ordinal));
         Assert.Empty(services.Rebuilt);
         Assert.Empty(services.UpdatedRois);
-        Assert.Single(services.Published); // the connect's, and no republish
         var saved = PluginConfig.Load<SignaturePluginConfig>(path);
         Assert.Equal((OverlayScales.Default, OverlayShapes.Default, OverlayFonts.Default, OverlayColors.Default, OverlayOpacities.Default),
             (saved.OverlayScale, saved.OverlayShape, saved.OverlayFont, saved.OverlayColor, saved.OverlayOpacity));
@@ -149,54 +146,6 @@ public class SignaturePluginPageTests
         var all = fields.OfType<GroupField>().SelectMany(g => g.Fields).OfType<IntField>().ToDictionary(f => f.Id, f => f.Value);
         Assert.Equal(OverlayScales.Min, all["overlayScale"]);
         Assert.Equal(RoiScales.Max, all["roiScale"]);
-    }
-
-    [Fact]
-    public async Task A_value_the_panel_refuses_changes_nothing_on_the_page()
-    {
-        var (config, path) = TempConfig();
-        var plugin = new SignaturePlugin(null, config, path);
-        var services = new FakePluginServices();
-        await plugin.OnConnectedAsync(services, default);
-        var before = services.PageState.ToList();
-
-        await plugin.OnApplySettings(new ApplySettings([new SettingsValue("overlayColor", "neon")]), services, default);
-
-        Assert.Contains(services.Logs, m => m == "SignaturePlugin: ignoring unknown overlay colour 'neon'.");
-        Assert.Equal(before, services.PageState);
-        Assert.Empty(services.Rebuilt);
-    }
-
-    /// <summary>The panel and the page apply one at a time: neither edit is lost, and the file holds both.</summary>
-    [Fact]
-    public async Task A_panel_edit_and_a_page_edit_at_once_both_land()
-    {
-        var (config, path) = TempConfig();
-        var plugin = new SignaturePlugin(null, config, path);
-        var services = new FakePluginServices();
-        await plugin.OnConnectedAsync(services, default);
-
-        await Task.WhenAll(
-            Task.Run(() => plugin.OnApplySettings(new ApplySettings([new SettingsValue("overlayScale", "60")]), services, default)),
-            Task.Run(() => Edit(plugin, services, "roiScale", "150")));
-
-        var saved = PluginConfig.Load<SignaturePluginConfig>(path);
-        Assert.Equal((60, 150), (saved.OverlayScale, saved.RoiScale));
-        Assert.Equal(60, Field(services, "overlayScale")["value"]!.GetValue<int>());
-        Assert.Equal(150, Field(services, "roiScale")["value"]!.GetValue<int>());
-    }
-
-    [Fact]
-    public async Task An_edit_from_the_engine_panel_refreshes_an_open_page()
-    {
-        var (config, path) = TempConfig();
-        var plugin = new SignaturePlugin(null, config, path);
-        var services = new FakePluginServices();
-        await plugin.OnConnectedAsync(services, default);
-
-        await plugin.OnApplySettings(new ApplySettings([new SettingsValue("overlayScale", "60")]), services, default);
-
-        Assert.Equal(60, Field(services, "overlayScale")["value"]!.GetValue<int>());
     }
 
     [Fact]
@@ -253,7 +202,7 @@ public class SignaturePluginPageTests
         return message["fields"]!.AsArray();
     }
 
-    private static void AssertSelect(GroupField group, string id, IReadOnlyList<SettingsOption> live)
+    private static void AssertSelect(GroupField group, string id, IReadOnlyList<SelectOption> live)
     {
         var select = Assert.IsType<SelectField>(group.Fields.Single(f => f.Id == id));
         Assert.Equal(live.Select(o => (o.Value, o.Label)), select.Options.Select(o => (o.Value, o.Label)));
