@@ -1,0 +1,12 @@
+{
+  "tag": "v1.2.1-itemtracker",
+  "channel": "stable",
+  "plugins": [
+    "ItemTrackerPlugin"
+  ],
+  "notes": "Item Tracker 1.2.1: stations whose inventory is opened long after arriving are named again. Built on Ocrx.Sdk 3.2.0, which drops the old OCRX Settings panel; settings are on the page, which needs OCRX engine v3.0.0 or later.",
+  "changes": [
+    "Fixed: A station whose inventory you open more than 30 seconds after arriving now shows its name and system, instead of \"location\" and a number.",
+    "Removed: On OCRX older than 3.0.0, Item Tracker's settings no longer show in the OCRX Settings panel. Update OCRX to change them on Item Tracker's page."
+  ]
+}
