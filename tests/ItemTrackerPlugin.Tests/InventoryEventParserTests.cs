@@ -252,6 +252,27 @@ public class InventoryEventParserTests
     }
 
     [Fact]
+    public void Reads_the_station_id_a_location_query_fetches()
+    {
+        var ev = Event(
+            "<2026-12-21T14:44:27.799Z> [Notice] <Query Inventory> Request[16] " +
+            "Inventory[204821708183:Location:2263490509] [Team_CoreGameplayFeatures][Inventory]");
+
+        var queried = Assert.IsType<LocationQueried>(ev);
+        Assert.Equal("2263490509", queried.LocationId);
+    }
+
+    [Fact]
+    public void A_container_query_names_no_station()
+    {
+        var ev = Event(
+            "<2026-12-21T14:44:27.799Z> [Notice] <Query Inventory> Request[16] " +
+            "Inventory[783810961476:Container:0] [Team_CoreGameplayFeatures][Inventory]");
+
+        Assert.Null(ev);
+    }
+
+    [Fact]
     public void Rejects_an_empty_location_name()
     {
         // Binding an id to "" would lock out the real name later, because a second and

@@ -40,8 +40,10 @@ public static partial class InventoryEventParser
     /// <para>13 -> 14 (OCRX plugin): freight totals, stack presses and inventory open/close are
     /// recorded, an inventory open inside a station names the station, and a kiosk buy and its answer
     /// are also kept as <c>shop_buy</c> / <c>shop_flow</c> signals.</para>
+    /// <para>14 -> 15: a station whose inventory was opened long after arriving is named from the
+    /// <c>Query Inventory</c> line that follows its name.</para>
     /// </summary>
-    public const int Version = 14;
+    public const int Version = 15;
 
     /// <summary>
     /// Move types that never change where an item is held: pure reads, and the
@@ -204,6 +206,10 @@ public static partial class InventoryEventParser
     [GeneratedRegex(@"Location\[(?<name>[^\]]*)\]", RegexOptions.CultureInvariant)]
     private static partial Regex LocationName();
 
+    // <Query Inventory> Request[16] Inventory[204821708183:Location:2263490509]
+    [GeneratedRegex(@"^Request\[\d+\] Inventory\[(?<inv>[^\]]+)\]", RegexOptions.CultureInvariant)]
+    private static partial Regex LocationQuery();
+
     // ... releasing control token for 'GLSN_Shiv_876737712932' [876737712932]
     [GeneratedRegex(@"releasing control token for '(?<entity>[^']+)' \[(?<geid>\d{6,})\]", RegexOptions.CultureInvariant)]
     private static partial Regex VehicleFlownLine();
@@ -276,6 +282,7 @@ public static partial class InventoryEventParser
             "OnDragInventoryItemModifyTarget" => ParseDragCapacity(line),
             "Update Inventory Location" => ParseLocationChange(line),
             "RequestLocationInventory" => ParseLocationName(line),
+            "Query Inventory" => ParseLocationQuery(line),
             "UnstowPendingEntities" => ParseSpawn(line),
             "OnInventoryStoreItem" => ParseInventoryStore(line),
             "AttachmentReceived" => ParseAttachment(line),
@@ -761,5 +768,17 @@ public static partial class InventoryEventParser
         // conflict rather than a correction. Same guard as ParseRouteStart.
         var name = m.Groups["name"].Value.Trim();
         return name.Length == 0 ? null : new LocationNamed(line.Timestamp, name);
+    }
+
+    /// <summary>Only a station inventory is the id half of a name: the same tag also queries containers.</summary>
+    private static InventoryEvent? ParseLocationQuery(LogLine line)
+    {
+        var m = LocationQuery().Match(line.Rest);
+        if (!m.Success) return null;
+
+        var inventory = InventoryRef.Parse(m.Groups["inv"].Value);
+        return inventory.Kind == InventoryKind.Location && inventory.SubId.Length > 0 && inventory.SubId != "0"
+            ? new LocationQueried(line.Timestamp, inventory.SubId)
+            : null;
     }
 }

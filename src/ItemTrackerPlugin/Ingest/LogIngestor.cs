@@ -100,6 +100,12 @@ public sealed class LogIngestor(TrackerDb db, string logDir, DateTimeOffset? fro
     private static readonly TimeSpan LocationPairingWindow = TimeSpan.FromSeconds(30);
 
     /// <summary>
+    /// How soon after a name the <c>Query Inventory</c> line carrying its id comes. The game writes
+    /// it in the same fraction of a second (0.2 s on 2026-12-21); anything later is another fetch.
+    /// </summary>
+    private static readonly TimeSpan QueryPairingWindow = TimeSpan.FromSeconds(5);
+
+    /// <summary>
     /// How long after arriving somewhere a streamed asset path still describes that place.
     /// The station's own object containers load on approach; anything much later is just
     /// scenery the player flew past without the location id changing.
@@ -665,10 +671,15 @@ public sealed class LogIngestor(TrackerDb db, string logDir, DateTimeOffset? fro
                 if (RecordSignal(cn, tx, sessionId, lineOffset, "opened", named.Timestamp, openedId, named.Name))
                     stats.SignalsRecorded++;
 
-                if (state.PendingLocationIds.Count == 0) break;
-                if (named.Timestamp - state.PendingSince > LocationPairingWindow)
+                // The player opened the inventory long after arriving — minutes later is common, and
+                // a station only ever visited that way was never named. The Query Inventory line
+                // right behind this one carries the id, so the name waits for it.
+                state.UnpairedName = null;
+                if (state.PendingLocationIds.Count == 0 ||
+                    named.Timestamp - state.PendingSince > LocationPairingWindow)
                 {
                     state.PendingLocationIds.Clear();
+                    state.UnpairedName = (named.Name, named.Timestamp, lineOffset);
                     break;
                 }
 
@@ -685,6 +696,26 @@ public sealed class LogIngestor(TrackerDb db, string logDir, DateTimeOffset? fro
                 }
 
                 state.PendingLocationIds.Clear();
+                break;
+            }
+
+            // The id half of a name that came too late to pair with the arrival. The open it
+            // belongs to is pinned to this id too, which is more exact than whatever the name was
+            // bound to before: the game re-issues a station's id from time to time.
+            case LocationQueried queried:
+            {
+                if (state.UnpairedName is not { } unpaired) break;
+                state.UnpairedName = null;
+
+                var gap = queried.Timestamp - unpaired.At;
+                if (gap < TimeSpan.Zero || gap > QueryPairingWindow) break;
+
+                if (UpsertLocationName(cn, tx, queried.LocationId, unpaired.Name, unpaired.At))
+                    stats.LocationsNamed++;
+                else
+                    stats.LocationConflicts++;
+
+                PinOpenedSignal(cn, tx, sessionId, unpaired.LineOffset, queried.LocationId);
                 break;
             }
 
@@ -801,6 +832,22 @@ public sealed class LogIngestor(TrackerDb db, string logDir, DateTimeOffset? fro
         cmd.Parameters.AddWithValue("$r", (object?)reference ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$d", (object?)detail ?? DBNull.Value);
         return cmd.ExecuteNonQuery() > 0;
+    }
+
+    /// <summary>Sets the station an <c>opened</c> signal names, once its id is known.</summary>
+    private static void PinOpenedSignal(
+        SqliteConnection cn, SqliteTransaction tx, long sessionId, long lineOffset, string locationId)
+    {
+        using var cmd = cn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            UPDATE log_signal SET ref = $r
+            WHERE session_id = $s AND line_offset = $o AND kind = 'opened'
+            """;
+        cmd.Parameters.AddWithValue("$r", locationId);
+        cmd.Parameters.AddWithValue("$s", sessionId);
+        cmd.Parameters.AddWithValue("$o", lineOffset);
+        cmd.ExecuteNonQuery();
     }
 
     /// <summary>
@@ -965,6 +1012,9 @@ public sealed class LogIngestor(TrackerDb db, string logDir, DateTimeOffset? fro
 
         public List<string> PendingLocationIds { get; } = [];
         public DateTimeOffset PendingSince { get; set; }
+
+        /// <summary>A station name no arrival was waiting for, until the line with its id.</summary>
+        public (string Name, DateTimeOffset At, long LineOffset)? UnpairedName { get; set; }
 
         /// <summary>Where the player is right now, used to pin containers they open.</summary>
         public PlayerLocation? CurrentLocation { get; set; }

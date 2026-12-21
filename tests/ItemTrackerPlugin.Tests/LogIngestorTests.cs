@@ -1006,6 +1006,48 @@ public sealed class LogIngestorTests : IDisposable
         Assert.Equal("Area18 — ArcCorp", place.LabelInSystem); // the picker already names the system
     }
 
+    /// <summary>
+    /// 2026-12-21, People's Service Station Lambda: the player spawned in a hab and opened the
+    /// station inventory two minutes later, long past the arrival's pairing window. Every visit
+    /// there went like that, so the station was never named.
+    /// </summary>
+    private static string[] LateOpenAtLambda(string queryAt = "2026-12-21T14:44:27.799Z") =>
+    [
+        "<2026-12-21T14:42:27.777Z> [Notice] <Update Inventory Location> Player [Pilot] is changing location. " +
+        "Landing [0] -> [2263490509]. Location [126935608] -> [2945677146]. Pending [0] [Team_CoreGameplayFeatures][Inventory]",
+        "<2026-12-21T14:44:27.799Z> [Notice] <RequestLocationInventory> Player[Pilot] requested inventory for " +
+        "Location[AsteroidClusterBase_Nyx_Social_Keeger_004] [Team_CoreGameplayFeatures][Inventory]",
+        $"<{queryAt}> [Notice] <Query Inventory> Request[16] Inventory[204821708183:Location:2263490509] [Team_CoreGameplayFeatures][Inventory]",
+        "<2026-12-21T14:44:27.965Z> [Notice] <Query Inventory> Request[17] Inventory[204821708183:Location:2263490509] [Team_CoreGameplayFeatures][Inventory]",
+    ];
+
+    [Fact]
+    public void A_station_opened_long_after_arriving_is_named_from_the_query_that_follows()
+    {
+        Append(LateOpenAtLambda());
+        new LogIngestor(_db, _dir).IngestAll();
+
+        Assert.Equal("AsteroidClusterBase_Nyx_Social_Keeger_004",
+            Scalar("SELECT name FROM location_name WHERE location_id = '2263490509'"));
+        Assert.Equal("1", Scalar("SELECT evidence_count FROM location_name WHERE location_id = '2263490509'"));
+
+        // The hab the player spawned in is not the station, and nothing paired it with the name.
+        Assert.Equal("0", Scalar("SELECT COUNT(*) FROM location_name WHERE location_id = '2945677146'"));
+
+        // The open is pinned to the station, so the reconciler can place what was seen in it.
+        Assert.Equal("2263490509", Scalar("SELECT ref FROM log_signal WHERE kind = 'opened'"));
+    }
+
+    [Fact]
+    public void A_query_seconds_after_a_late_name_belongs_to_another_fetch()
+    {
+        Append(LateOpenAtLambda(queryAt: "2026-12-21T14:44:40.000Z"));
+        new LogIngestor(_db, _dir).IngestAll();
+
+        Assert.Equal("0", Scalar("SELECT COUNT(*) FROM location_name"));
+        Assert.Equal("", Scalar("SELECT ref FROM log_signal WHERE kind = 'opened'"));
+    }
+
     [Fact]
     public void A_sessions_spawn_is_its_first_location_even_across_passes()
     {
