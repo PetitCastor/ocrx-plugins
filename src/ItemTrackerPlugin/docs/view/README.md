@@ -8,8 +8,9 @@ is not an observation. The page's Settings tab changes the tracker's settings, n
 
 `Overlay/InventoryStatus` produces one line while a kiosk or a ship locker is open, and nothing
 otherwise. The line goes out as a `CaptureRecord` with a `status` field; the SDK overlay draws it with
-its own look and its own 9-cell position (`TrackerConfig` sets only the template `{status}` and
-`lingerMs: 0`; there is no per-plugin styling and no overlay setting here).
+its own look and its own 9-cell position (`TrackerConfig` sets only the template `{status}`,
+`lingerMs: 0` and a 14 pt font, because the SDK's 24 pt cuts a line that wraps; there is no other
+per-plugin styling and no overlay setting here).
 
 | Screen | Line |
 |---|---|
