@@ -109,6 +109,70 @@ public sealed class DeathTests : IDisposable
         Assert.DoesNotContain(resolver.ResolveAll(), h => h.ItemClass == "body_01_noMagicPocket");
     }
 
+    /// <summary>The corpse marker's line, as written 12 seconds after the listing on 2026-12-21.</summary>
+    private static string MarkerLine(string time, string zone) =>
+        $"<2026-11-21T{time}Z> [Notice] <CEntity::OnOwnerRemoved - unblock removal> Moving zone hosted child id = 1010465278073 " +
+        "name = CorpseMarker_1010465278073 to unblock removal of parent id = 1001933083636 name = MISC_Prospector_BTALA_1001933083636 " +
+        $"into zone host id = 990386619063 name = {zone} [Team_EntitySystemTech][Entity][EntitySystem][Network]";
+
+    /// <summary>The line of a player killed in a ship, as written 28 seconds before the listing on 2026-12-21.</summary>
+    private static string DeadLine(string time, string zone) =>
+        $"<2026-11-21T{time}Z> [Notice] <[ActorState] Dead> [ACTOR STATE][CSCActorControlStateDead::PrePhysicsUpdate] Actor 'Pilot' " +
+        $"[204821708183] ejected from zone 'GLSN_Shiv_1012715533485' [1012715533485] to zone '{zone}' [990828564490] due to previous zone " +
+        "being in a destroyed vehicle [Team_ActorFeatures][Actor]";
+
+    private HoldingResolver DiedWith(string zoneLine, bool before)
+    {
+        var log = DeathLog.ToList();
+        var listing = log.FindIndex(l => l.Contains("Adding non kept item", StringComparison.Ordinal));
+        log.Insert(before ? listing : log.Count, zoneLine);
+        File.WriteAllText(Path.Combine(_dir, "Game.log"), string.Join("\n", log) + "\n");
+        new LogIngestor(_db, _dir).IngestAll();
+        return HoldingResolver.Load(_db, DateTimeOffset.Parse("2026-11-21T20:00:00Z"));
+    }
+
+    [Fact]
+    public void A_death_in_open_space_is_placed_by_the_zone_logged_before_it()
+    {
+        var resolver = DiedWith(DeadLine("19:53:06.156", "keeger_segment_mission_genrl_001_012"), before: true);
+
+        Assert.Equal("on your body at Keeger Belt (Nyx)", resolver.Resolve("945948376212")!.Root!.Label);
+    }
+
+    [Fact]
+    public void A_death_in_open_space_is_placed_by_the_corpse_marker_logged_after_it()
+    {
+        var resolver = DiedWith(MarkerLine("19:53:46.294", "glaciemring_segment_mission_genrl_001-028"), before: false);
+
+        Assert.Equal("on your body at Glaciem Ring (Nyx)", resolver.Resolve("945948376212")!.Root!.Label);
+    }
+
+    [Theory]
+    [InlineData("19:55:00.000", "keeger_segment_mission_genrl_001_012")]
+    [InlineData("19:53:46.294", "Hangar_MediumFront_RestStop_Nyx_986812400844")]
+    public void A_zone_of_another_moment_or_one_not_on_record_places_no_death(string time, string zone)
+    {
+        var resolver = DiedWith(MarkerLine(time, zone), before: false);
+
+        Assert.Equal("on your body at location 2273540638", resolver.Resolve("945948376212")!.Root!.Label);
+    }
+
+    [Fact]
+    public void A_death_at_a_named_station_keeps_the_stations_name()
+    {
+        // The gateway stations sit in a segment of the ring too, and their name says more.
+        using (var cn = _db.Open())
+        using (var cmd = cn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO location_name(location_id, name, evidence_count) VALUES('2273540638', 'Nyx_Levski', 1)";
+            cmd.ExecuteNonQuery();
+        }
+
+        var resolver = DiedWith(MarkerLine("19:53:46.294", "glaciemring_segment_wtn-010"), before: false);
+
+        Assert.Contains("Levski", resolver.Resolve("945948376212")!.Root!.Label);
+    }
+
     [Fact]
     public void Only_what_was_stored_in_the_backpack_is_lost_the_backpack_itself_comes_back()
     {

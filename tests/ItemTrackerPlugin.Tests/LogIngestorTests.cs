@@ -1166,6 +1166,15 @@ public sealed class LogIngestorTests : IDisposable
     }
 
     [Fact]
+    public void A_quantum_point_logged_by_its_entity_id_names_nothing()
+    {
+        File.WriteAllText(LivePath, string.Join("\n", QuantumTo("989871925505", "3227463517", minute: 9)) + "\n");
+        new LogIngestor(_db, _dir).IngestAll();
+
+        Assert.Null(PlaceCatalog.Load(_db).ByLocationId("3227463517"));
+    }
+
+    [Fact]
     public void A_location_reached_on_the_way_to_several_points_is_not_named_after_any()
     {
         // A system's open space is entered on the way to everything in it.

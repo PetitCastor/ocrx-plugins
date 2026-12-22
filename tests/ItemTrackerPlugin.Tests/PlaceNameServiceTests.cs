@@ -141,6 +141,23 @@ public sealed class PlaceNameServiceTests : IDisposable
     }
 
     [Fact]
+    public void A_place_filed_as_Error_before_the_parser_knew_better_loses_that_name()
+    {
+        // What 1.2.1 left behind: the evidence goes when the logs are read again, the filed name does not.
+        using (var cn = _db.Open())
+        using (var cmd = cn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO place_name(place_key, name, status, sources) VALUES('id:126935608', 'Error', 'pending', 1)";
+            cmd.ExecuteNonQuery();
+        }
+        Assert.Equal("Error", PlaceCatalog.Load(_db).ByLocationId("126935608")?.Name);
+
+        Assert.Equal(1, _places.ResolvePlaces());
+
+        Assert.Null(PlaceCatalog.Load(_db).ByLocationId("126935608"));
+    }
+
+    [Fact]
     public void The_players_correction_is_final_and_survives_a_rebuild()
     {
         SpawnAtKeeger001();

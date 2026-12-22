@@ -105,7 +105,10 @@ public sealed partial class GameLocalization
             if (comma >= 0) key = key[..comma];
             if (key.Length == 0) continue;
 
-            text[key] = line[(eq + 1)..];
+            // Some names end in an escaped line break ("Palatino Backpack Overthrow\n").
+            var value = line[(eq + 1)..].TrimEnd();
+            while (value.EndsWith(@"\n", StringComparison.Ordinal)) value = value[..^2].TrimEnd();
+            text[key] = value;
         }
 
         return new GameLocalization(text);
