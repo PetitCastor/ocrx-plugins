@@ -1,3 +1,4 @@
+using System.Drawing;
 using ItemTrackerPlugin.Overlay;
 using ItemTrackerPlugin.Reconcile;
 using ItemTrackerPlugin.Screen;
@@ -103,7 +104,7 @@ public sealed class StatusOverlayTests
     }
 
     [Fact]
-    public void The_only_output_is_one_overlay_that_reads_the_status_field_with_the_sdk_look()
+    public void The_only_output_is_one_overlay_that_reads_the_status_field_with_the_sdk_look_but_its_own_font_size()
     {
         var output = Assert.Single(TrackerConfig.Create().Outputs);
         var overlay = output.Overlay!;
@@ -113,13 +114,34 @@ public sealed class StatusOverlayTests
         Assert.Equal("{status}", overlay.Template);
         Assert.Equal(0, overlay.LingerMs);
 
-        // Only the template and the linger differ from the SDK's defaults: no per-plugin styling.
+        // Only the template, the linger and the font size differ from the SDK's defaults.
+        Assert.Equal(TrackerConfig.StatusFontSize, overlay.FontSize);
         Assert.Equal(
-            (sdk.Anchor, sdk.OffsetX, sdk.OffsetY, sdk.Width, sdk.Height, sdk.FontFamily, sdk.FontSize, sdk.ForegroundColor,
+            (sdk.Anchor, sdk.OffsetX, sdk.OffsetY, sdk.Width, sdk.Height, sdk.FontFamily, sdk.ForegroundColor,
                 sdk.BackgroundColor, sdk.BackgroundAlpha, sdk.CornerRadius, sdk.BorderWidth, sdk.Padding),
-            (overlay.Anchor, overlay.OffsetX, overlay.OffsetY, overlay.Width, overlay.Height, overlay.FontFamily, overlay.FontSize,
+            (overlay.Anchor, overlay.OffsetX, overlay.OffsetY, overlay.Width, overlay.Height, overlay.FontFamily,
                 overlay.ForegroundColor, overlay.BackgroundColor, overlay.BackgroundAlpha, overlay.CornerRadius, overlay.BorderWidth,
                 overlay.Padding));
+    }
+
+    /// <summary>Measured the way the SDK overlay draws: Segoe UI in points, wrapped inside the padding.</summary>
+    [Theory]
+    [InlineData("People's Service Station Lambda kiosk · 235 ✓")]
+    [InlineData("People's Service Station Lambda kiosk · page 12 verified ✓")]
+    [InlineData("People's Service Station Lambda kiosk · p.12/15 · 235 ✓ · 12 ⚠ · 34 stale")]
+    public void A_long_status_line_fits_inside_the_overlay_box(string line)
+    {
+        var overlay = Assert.Single(TrackerConfig.Create().Outputs).Overlay!;
+        using var bitmap = new Bitmap(overlay.Width, overlay.Height);
+        bitmap.SetResolution(96, 96);
+        using var graphics = Graphics.FromImage(bitmap);
+        using var font = new Font(overlay.FontFamily, overlay.FontSize, FontStyle.Regular, GraphicsUnit.Point);
+
+        var size = graphics.MeasureString(line, font, overlay.Width - (2 * overlay.Padding));
+
+        Assert.True(
+            size.Height <= overlay.Height - (2 * overlay.Padding),
+            $"text is {size.Height} px high in a {overlay.Height - (2 * overlay.Padding)} px space");
     }
 
     [Fact]
