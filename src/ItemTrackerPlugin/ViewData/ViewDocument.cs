@@ -213,8 +213,8 @@ public static class ViewDocument
                      .GroupBy(r => r.PlaceId, StringComparer.Ordinal)
                      .Select(g =>
                      {
-                         CorpseKey.TryParse(g.Key, out var died, out var locationId);
-                         return (Key: g.Key, Died: died, LocationId: locationId, Rows: g.ToList());
+                         CorpseKey.TryParse(g.Key, out var died, out _);
+                         return (Key: g.Key, Died: died, Rows: g.ToList());
                      })
                      .OrderByDescending(d => d.Died))
         {
@@ -222,7 +222,7 @@ public static class ViewDocument
             {
                 ["id"] = death.Key,
                 ["at"] = death.Died == default ? null : Iso(death.Died),
-                ["place"] = death.LocationId.Length == 0 || resolver is null ? "an unknown place" : resolver.PlaceLabel(death.LocationId),
+                ["place"] = resolver?.DeathPlaceLabel(death.Key) ?? "an unknown place",
                 ["items"] = new JsonArray(RowPool.Pool(death.Rows, resolver, historyPerItem)
                     .OrderBy(i => i["name"]!.GetValue<string>(), StringComparer.OrdinalIgnoreCase)
                     .Select(i => (JsonNode)i).ToArray()),

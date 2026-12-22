@@ -56,8 +56,8 @@ public sealed class TrackerState(
         public static readonly Snapshot Empty = new([], null, DateTimeOffset.MinValue, IngestHealth.Empty);
     }
 
-    /// <summary>The game text the reconciliation names ledger classes by, read once per log folder.</summary>
-    private (string LogDir, GameLocalization Text)? _text;
+    /// <summary>The game text ledger classes are named by, re-read only when its file changes.</summary>
+    private (string Path, DateTime Written, GameLocalization Text)? _text;
 
     public Snapshot Current
     {
@@ -88,10 +88,11 @@ public sealed class TrackerState(
                 readAdditionalSnapshot: cn => health = LoadHealthSnapshot(cn, logDir, inceptionDate));
             afterResolverLoaded?.Invoke();
             var resolved = resolver.ResolveAll();
+            var gameText = GameNamer(logDir);
             var holdings = resolved
-                .Select(h => new NamedHolding(h, names.Resolve(h.ItemClass))
+                .Select(h => new NamedHolding(h, NameOf(h.ItemClass, gameText))
                 {
-                    Where = h.WhereNamed(c => names.Resolve(c).Display),
+                    Where = h.WhereNamed(c => NameOf(c, gameText).Display),
                 })
                 .ToList();
 
@@ -139,15 +140,53 @@ public sealed class TrackerState(
         }
     }
 
+    /// <summary>Names a class by the game's own text, else by the wiki when it knows the class.</summary>
+    private ItemNamer Namer(string logDir) =>
+        new(GameText(logDir), c => names.Resolve(c) is { Match: not NameMatch.None } n ? n.Display : null);
+
     /// <summary>
-    /// Names a class by the game's own text, else by the wiki when it knows the class. A folder with no
-    /// <c>global.ini</c> is read again next time: the game may write one.
+    /// The name an item is shown under. The wiki's comes first, but its catalogue lags the game: the
+    /// newest variants of an armour are missing from it for weeks, while the game's own text has them
+    /// from the day they ship. A wiki name reached by dropping a suffix is the base item's, so the
+    /// game's name for the class goes before that too.
     /// </summary>
-    private ItemNamer Namer(string logDir)
+    private ResolvedName NameOf(string itemClass, ItemNamer gameText)
     {
-        if (_text is not { } cached || cached.LogDir != logDir || cached.Text.Count == 0)
-            _text = cached = (logDir, GameLocalization.Load(logDir));
-        return new ItemNamer(cached.Text, c => names.Resolve(c) is { Match: not NameMatch.None } n ? n.Display : null);
+        var wiki = names.Resolve(itemClass);
+        return wiki.Match != NameMatch.Exact && gameText.Name(itemClass) is { } name && !IsPlaceholder(name)
+            ? wiki with { Display = name, Match = NameMatch.GameText }
+            : wiki;
+    }
+
+    /// <summary>Text for an item the game has not named yet: "Placeholder - CBD Boots", "[PH] ...".</summary>
+    private static bool IsPlaceholder(string name) =>
+        name.Contains("PLACEHOLDER", StringComparison.OrdinalIgnoreCase) || name.Contains("[PH]", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The game's text alone; none when it cannot be read, which must not cost the ledger.</summary>
+    private ItemNamer GameNamer(string logDir)
+    {
+        try
+        {
+            return new ItemNamer(GameText(logDir));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            log?.LogWarning(ex, "Could not read the game's text; items are named by the wiki alone");
+            return new ItemNamer(GameLocalization.Empty);
+        }
+    }
+
+    /// <summary>
+    /// The text of the install at <paramref name="logDir"/>. The game rewrites the file on patch day, with
+    /// the names of the items the patch adds, and the tracker can be running through it.
+    /// </summary>
+    private GameLocalization GameText(string logDir)
+    {
+        var path = GameLocalization.PathFor(logDir);
+        var written = File.GetLastWriteTimeUtc(path);
+        if (_text is not { } cached || cached.Path != path || cached.Written != written)
+            _text = cached = (path, written, GameLocalization.Load(logDir));
+        return cached.Text;
     }
 
     private static IngestHealth LoadHealthSnapshot(

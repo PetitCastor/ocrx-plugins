@@ -295,6 +295,16 @@ public class InventoryEventParserTests
     }
 
     [Fact]
+    public void A_spot_the_game_cannot_name_is_not_a_place_called_Error()
+    {
+        // As logged on 2026-12-21, plotting a route from an asteroid field in Nyx.
+        Assert.Null(Event(
+            "<2026-12-21T22:36:25.576Z> [Notice] <Calculate Route> [ItemNavigation][CL][18100] | NOT AUTH | " +
+            "ANVL_Arrow_1013644608426[1013644608426]|CSCItemNavigation::CalculateRoute|Projected Start Location is Error " +
+            "for route to destination 989881982681 [Team_CGP4][QuantumTravel]"));
+    }
+
+    [Fact]
     public void Reads_the_quantum_point_the_player_selected()
     {
         var ev = Event(

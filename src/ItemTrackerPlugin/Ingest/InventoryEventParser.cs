@@ -42,8 +42,10 @@ public static partial class InventoryEventParser
     /// are also kept as <c>shop_buy</c> / <c>shop_flow</c> signals.</para>
     /// <para>14 -> 15: a station whose inventory was opened long after arriving is named from the
     /// <c>Query Inventory</c> line that follows its name.</para>
+    /// <para>15 -> 16: "Error", which the game writes for a spot it cannot name, is no longer taken for a
+    /// place's name, nor is a bare entity id; and the zone a death happened in is recorded.</para>
     /// </summary>
-    public const int Version = 15;
+    public const int Version = 16;
 
     /// <summary>
     /// Move types that never change where an item is held: pure reads, and the
@@ -168,6 +170,9 @@ public static partial class InventoryEventParser
         RegexOptions.CultureInvariant)]
     private static partial Regex RouteStart();
 
+    /// <summary>What the game writes as the start of a route from a spot it has no name for.</summary>
+    private const string NoPlaceName = "Error";
+
     // <Player Selected Quantum Target - Local> ...|Player has selected point ab_mine_stanton3_sml_003 as their destination, routing locally
     [GeneratedRegex(@"has selected point (?<point>\S+) as their destination", RegexOptions.CultureInvariant)]
     private static partial Regex QuantumTarget();
@@ -249,6 +254,17 @@ public static partial class InventoryEventParser
     /// </summary>
     private const string CorpseUtils = "CSCActorCorpseUtils::PopulateItemPortForItemRecoveryEntitlement";
 
+    // <[ActorState] Dead> ... Actor 'X' [id] ejected from zone 'GLSN_Shiv_1' [1] to zone 'keeger_segment_mission_genrl_001_012' [2] ...
+    [GeneratedRegex(@" ejected from zone '[^']*' \[\d+\] to zone '(?<zone>[^']+)'", RegexOptions.CultureInvariant)]
+    private static partial Regex EjectedOnDeath();
+
+    // <CEntity::OnOwnerRemoved - unblock removal> Moving zone hosted child id = 1 name = CorpseMarker_1
+    //   to unblock removal of parent id = 2 name = MISC_Prospector_2 into zone host id = 3 name = glaciemring_segment_mission_genrl_001-028 [..]
+    [GeneratedRegex(
+        @"^Moving zone hosted child id = \d+ name = CorpseMarker_\d+ .*? into zone host id = \d+ name = (?<zone>\S+)",
+        RegexOptions.CultureInvariant)]
+    private static partial Regex CorpseMarkerMoved();
+
     // Sending SShopBuyRequest - playerId[..] shopId[..] shopName[..] kioskId[..] client_price[9083.000000]
     //   itemClassGUID[..] itemName[behr_rifle_ballistic_03_mag] quantity[31]
     [GeneratedRegex(
@@ -274,6 +290,8 @@ public static partial class InventoryEventParser
         var ev = line.EventName switch
         {
             _ when line.EventName.Contains(CorpseUtils, StringComparison.Ordinal) => ParseCorpseItem(line),
+            "[ActorState] Dead" => ParseDeathZone(line, EjectedOnDeath()),
+            "CEntity::OnOwnerRemoved - unblock removal" => ParseDeathZone(line, CorpseMarkerMoved()),
             "InventoryManagementRequest" or "Inventory Mgmt Request Queued" => ParseQueued(line),
             "Add Inventory Management Move" => ParseAddMove(line),
             "Player Inventory Request Complete" => ParsePlayerComplete(line),
@@ -587,6 +605,12 @@ public static partial class InventoryEventParser
         return new CorpseItemListed(line.Timestamp, geid, cls, m.Groups["port"].Value);
     }
 
+    private static InventoryEvent? ParseDeathZone(LogLine line, Regex shape)
+    {
+        var m = shape.Match(line.Rest);
+        return m.Success ? new DeathZoneSeen(line.Timestamp, m.Groups["zone"].Value) : null;
+    }
+
     private static InventoryEvent? ParseShopBuy(LogLine line)
     {
         var m = ShopBuy().Match(line.Rest);
@@ -621,7 +645,7 @@ public static partial class InventoryEventParser
         if (!m.Success) return null;
 
         var name = m.Groups["name"].Value.Trim();
-        return name.Length == 0 ? null : new PlaceNamed(line.Timestamp, name);
+        return name.Length == 0 || name == NoPlaceName ? null : new PlaceNamed(line.Timestamp, name);
     }
 
     private static InventoryEvent? ParseQuantumTarget(LogLine line)

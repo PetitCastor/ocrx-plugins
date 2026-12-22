@@ -122,6 +122,9 @@ public sealed class HoldingResolver
     /// <summary>The newest retrieval of a ship of each class.</summary>
     private readonly Dictionary<string, (DateTimeOffset At, string? LocationId)> _retrievals;
 
+    /// <summary>When the logs placed a death in a region the player would recognise, and which.</summary>
+    private readonly List<(DateTimeOffset At, string Region)> _deathRegions;
+
     /// <summary>The player's ships by geid, which a locker is tied to by its own geid.</summary>
     private readonly ShipFleet _fleet;
 
@@ -193,8 +196,10 @@ public sealed class HoldingResolver
         List<GameUpdate> updates,
         Dictionary<string, string> shipNames,
         Dictionary<string, (DateTimeOffset At, string? LocationId)> retrievals,
-        ShipFleet fleet)
+        ShipFleet fleet,
+        List<(DateTimeOffset At, string Region)> deathRegions)
     {
+        _deathRegions = deathRegions;
         _shipNames = shipNames;
         _retrievals = retrievals;
         _fleet = fleet;
@@ -302,6 +307,7 @@ public sealed class HoldingResolver
         Dictionary<string, string> shipNames;
         Dictionary<string, (DateTimeOffset At, string? LocationId)> retrievals;
         ShipFleet fleet;
+        List<(DateTimeOffset At, string Region)> deathRegions;
 
         // Deferred keeps this a reader until SQLite actually serves the first SELECT.
         // Materialize every table-backed input under that one generation, then dispose the
@@ -319,6 +325,7 @@ public sealed class HoldingResolver
             shipNames = WikiVehicleCatalog.Load(cn);
             retrievals = LoadRetrievals(cn);
             fleet = ShipFleet.Load(cn);
+            deathRegions = LoadDeathRegions(cn);
             readAdditionalSnapshot?.Invoke(cn);
             transaction.Commit();
         }
@@ -326,7 +333,7 @@ public sealed class HoldingResolver
         beforeReplay?.Invoke(cn);
         return new HoldingResolver(
             moves, worn, enumerations, locationNames, containers, wornContainers, places,
-            replayAsOf, updates, shipNames, retrievals, fleet) { LatestBuild = latestBuild };
+            replayAsOf, updates, shipNames, retrievals, fleet, deathRegions) { LatestBuild = latestBuild };
     }
 
     /// <summary>The build of the newest session in the logs: the game as it is installed now.</summary>
@@ -648,9 +655,8 @@ public sealed class HoldingResolver
                 // where it is costs nothing; how long the body stays is never logged.
                 case InventoryKind.Corpse:
                 {
-                    var label = CorpseKey.TryParse(key, out var died, out var locationId) && locationId.Length > 0
-                        ? $"on your body at {PlaceLabel(locationId)}"
-                        : "on your body";
+                    CorpseKey.TryParse(key, out var died, out _);
+                    var label = DeathPlaceLabel(key) is { } place ? $"on your body at {place}" : "on your body";
                     caveats.Add(
                         $"left on your body when you died{(died == default ? "" : $" on {died:yyyy-MM-dd HH:mm} UTC")}; " +
                         "lost unless you loot it back, and the game removes a body after a while without logging it");
@@ -805,6 +811,50 @@ public sealed class HoldingResolver
         Places.ByLocationId(locationId) is { } place
             ? place.NameConfirmed ? place.Label : $"{place.Label} (unconfirmed)"
             : _locationNames.GetValueOrDefault(locationId) ?? $"location {locationId}";
+
+    /// <summary>
+    /// How far from the corpse listing a line naming the zone of the same death can be. In the logs it
+    /// comes 28 to 30 seconds before or 12 seconds after.
+    /// </summary>
+    private static readonly TimeSpan DeathZoneWindow = TimeSpan.FromSeconds(60);
+
+    /// <summary>
+    /// Where a death happened, by its <see cref="CorpseKey"/>; null when nothing says. A station keeps its
+    /// own name. In open space the location id says nothing, one id covering several asteroid fields, so
+    /// there the region comes from the zone the logs put this very death in.
+    /// </summary>
+    public string? DeathPlaceLabel(string corpseKey)
+    {
+        if (!CorpseKey.TryParse(corpseKey, out var died, out var locationId)) return null;
+
+        if (Places.ByLocationId(locationId) is null or { QuantumPoint: not null })
+        {
+            var region = _deathRegions
+                .Where(d => (d.At - died).Duration() <= DeathZoneWindow)
+                .OrderBy(d => (d.At - died).Duration())
+                .Select(d => d.Region)
+                .FirstOrDefault();
+            if (region is not null) return region;
+        }
+
+        return locationId.Length == 0 ? null : PlaceLabel(locationId);
+    }
+
+    private static List<(DateTimeOffset At, string Region)> LoadDeathRegions(SqliteConnection cn)
+    {
+        using var cmd = cn.CreateCommand();
+        cmd.CommandText = "SELECT ts, detail FROM log_signal WHERE kind = $k AND detail IS NOT NULL ORDER BY ts";
+        cmd.Parameters.AddWithValue("$k", Ingest.LogIngestor.DeathZoneSignal);
+
+        var regions = new List<(DateTimeOffset, string)>();
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            if (DeathZones.RegionOf(r.GetString(1)) is { } region)
+                regions.Add((DateTimeOffset.Parse(r.GetString(0), CultureInfo.InvariantCulture), region));
+        }
+        return regions;
+    }
 
     /// <summary>The newest retrieval per ship class, from ships whose class a pilot seat named.</summary>
     private static Dictionary<string, (DateTimeOffset At, string? LocationId)> LoadRetrievals(SqliteConnection cn)
