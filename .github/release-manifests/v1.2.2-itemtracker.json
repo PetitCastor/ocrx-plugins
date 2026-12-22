@@ -1,0 +1,12 @@
+{
+  "tag": "v1.2.2-itemtracker",
+  "channel": "stable",
+  "plugins": [
+    "ItemTrackerPlugin"
+  ],
+  "notes": "Item Tracker 1.2.2: deaths in Nyx's asteroid fields are placed in the right one, and items the wiki does not list yet are named by the game's own text. Reads the game logs again once at the first start. Built on Ocrx.Sdk 3.2.0.",
+  "changes": [
+    "Fixed: A death in the Keeger Belt or the Glaciem Ring now says so, instead of \"Died at Error\".",
+    "Fixed: Items too new for the wiki, such as recent armor variants, now show their in-game name instead of an internal code, when the game's text file (global.ini) is in your game folder."
+  ]
+}
