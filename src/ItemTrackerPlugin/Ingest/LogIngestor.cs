@@ -57,6 +57,10 @@ public sealed record IngestStats
     /// <summary>Items recorded as left on the player's corpse when they died.</summary>
     public int DeathItemsRecorded { get; set; }
 
+    /// <summary>Lines that said which zone a death happened in. One can follow the corpse listing by
+    /// seconds, after the page was already shown the death without it.</summary>
+    public int DeathZonesSeen { get; set; }
+
     /// <summary>Purchases at a shop kiosk recorded, and kiosk answers matched to one.</summary>
     public int PurchasesRecorded { get; set; }
     public int PurchasesAnswered { get; set; }
@@ -76,7 +80,7 @@ public sealed record IngestStats
         MovesInserted > 0 || StoresRecorded > 0 || CompletionsApplied > 0 || ContainersIdentified > 0 ||
         CapacitiesSeen > 0 || LocationsNamed > 0 || LocationConflicts > 0 || GeidsRecovered > 0 ||
         AttachmentsSeen > 0 || RequestsLost > 0 || UnrecognisedMoves > 0 || MovesCutShort > 0 ||
-        VehiclesSeen > 0 || DeathItemsRecorded > 0 || PurchasesRecorded > 0 || PurchasesAnswered > 0;
+        VehiclesSeen > 0 || DeathItemsRecorded > 0 || DeathZonesSeen > 0 || PurchasesRecorded > 0 || PurchasesAnswered > 0;
 }
 
 /// <summary>
@@ -473,6 +477,11 @@ public sealed class LogIngestor(TrackerDb db, string logDir, DateTimeOffset? fro
                 }
                 break;
             }
+
+            case DeathZoneSeen zone:
+                if (RecordSignal(cn, tx, sessionId, lineOffset, DeathZoneSignal, zone.Timestamp, null, zone.Zone))
+                    stats.DeathZonesSeen++;
+                break;
 
             // A purchase lands in the station inventory of the landing zone the player is in:
             // no line says so, but every bought item in the logs is next moved out of exactly
@@ -873,6 +882,9 @@ public sealed class LogIngestor(TrackerDb db, string logDir, DateTimeOffset? fro
         state.QuantumArrivedAt = null;
         if (at - arrived > ArrivalPairingWindow) return;
         if (point.StartsWith(MissionPointPrefix, StringComparison.OrdinalIgnoreCase)) return;
+
+        // A point with no asset code is logged by its entity id (989881982681), which names nothing.
+        if (point.All(char.IsAsciiDigit)) return;
 
         RecordPlaceEvidence(cn, tx, here, "arrival", point, at);
         stats.PlaceEvidence++;
@@ -1647,6 +1659,9 @@ public sealed class LogIngestor(TrackerDb db, string logDir, DateTimeOffset? fro
         cmd.Parameters.AddWithValue("$t", Iso(ts));
         cmd.ExecuteNonQuery();
     }
+
+    /// <summary>The <c>log_signal</c> kind that keeps the zone a death happened in, as its detail.</summary>
+    internal const string DeathZoneSignal = "death_zone";
 
     /// <summary>What a request the server never processed is recorded as.</summary>
     public const string LostResult = "lost";

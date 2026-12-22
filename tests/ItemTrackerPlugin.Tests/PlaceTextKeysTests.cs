@@ -128,6 +128,19 @@ public class PlaceTextKeysTests
     }
 
     [Fact]
+    public void An_escaped_line_break_at_the_end_of_a_name_is_dropped()
+    {
+        var text = GameLocalization.Parse(
+        [
+            @"item_Name_qrt_utility_heavy_backpack_01_06_01=Palatino Backpack Overthrow\n",
+            @"item_Desc_x=One\nTwo",
+        ]);
+
+        Assert.Equal("Palatino Backpack Overthrow", text.Get("item_Name_qrt_utility_heavy_backpack_01_06_01"));
+        Assert.Equal(@"One\nTwo", text.Get("item_Desc_x"));
+    }
+
+    [Fact]
     public void An_install_without_a_loose_file_has_no_text()
     {
         Assert.Equal(0, GameLocalization.Load(Path.Combine(Path.GetTempPath(), $"itrk-{Guid.NewGuid():N}")).Count);

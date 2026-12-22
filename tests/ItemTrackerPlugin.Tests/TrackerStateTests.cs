@@ -82,6 +82,50 @@ public sealed class TrackerStateTests : IDisposable
     }
 
     [Fact]
+    public void An_item_the_wiki_does_not_list_is_named_by_the_games_own_text()
+    {
+        // Real classes: the wiki had no Galvanic helmet when it was first worn, and only the base legs.
+        ExecuteSql("INSERT INTO wiki_item(class_name, display_name) VALUES('srvl_combat_light_legs_01', 'Piecemeal Armor Legs')");
+        ExecuteSql("INSERT INTO wiki_item(class_name, display_name) VALUES('grin_multitool_01_mining', 'OreBit Mining Attachment')");
+        string[] classes =
+        [
+            "rrs_specialist_heavy_helmet_05_03_01", "srvl_combat_light_legs_01_04_01", "grin_multitool_01_mining", "unheard_of_01", "cbd_boots_01_01_01",
+        ];
+        for (var i = 0; i < classes.Length; i++)
+        {
+            ExecuteSql("INSERT INTO move(id, session_id, line_offset, request_no, ts, move_type, item_class, amount, src_kind, src_key, tgt_kind, tgt_key, tgt_raw, result) " +
+                       $"VALUES({i + 10}, 1, {i + 10}, {i + 10}, '2026-10-13T00:00:00Z', 'Store', '{classes[i]}', 1, 'Location', 'source', 'Location', 'old-id', 'old-id', 'succeed')");
+        }
+
+        var ini = GameLocalization.PathFor(_directory);
+        Directory.CreateDirectory(Path.GetDirectoryName(ini)!);
+        File.WriteAllLines(ini,
+        [
+            "item_Name_rrs_specialist_heavy_helmet_05_03_01,P=Morozov-SH-I Helmet Galvanic",
+            "item_Name_srvl_combat_light_legs_01_04_01=Piecemeal Armor Legs Resolute",
+            "item_Name_grin_multitool_01_mining=Mining",
+            "item_Name_cbd_boots_01_01_01,P=Placeholder - CBD Boots",
+        ]);
+
+        var state = new TrackerState(_db, new WikiNameService(_db, new HttpClient()), new TrackerOptions { LogDir = _directory });
+        state.Rebuild();
+        var names = state.Current.Holdings.ToLookup(h => h.ClassName, h => h.Display);
+
+        Assert.All(names["rrs_specialist_heavy_helmet_05_03_01"], n => Assert.Equal("Morozov-SH-I Helmet Galvanic", n));
+        Assert.All(names["srvl_combat_light_legs_01_04_01"], n => Assert.Equal("Piecemeal Armor Legs Resolute", n));
+        Assert.All(names["grin_multitool_01_mining"], n => Assert.Equal("OreBit Mining Attachment", n));
+        Assert.All(names["unheard_of_01"], n => Assert.Equal("unheard_of_01", n));
+        Assert.All(names["cbd_boots_01_01_01"], n => Assert.Equal("cbd_boots_01_01_01", n));
+        Assert.All(classes, c => Assert.NotEmpty(names[c]));
+
+        // A patch rewrites the file while the tracker runs.
+        File.AppendAllLines(ini, ["item_Name_unheard_of_01=Heard Of Now"]);
+        File.SetLastWriteTimeUtc(ini, DateTime.UtcNow.AddMinutes(1));
+        state.Rebuild();
+        Assert.Contains(state.Current.Holdings, h => h.Display == "Heard Of Now");
+    }
+
+    [Fact]
     public void Rebuild_reports_where_the_newest_log_last_placed_the_player()
     {
         var state = new TrackerState(_db, new WikiNameService(_db, new HttpClient()), new TrackerOptions());

@@ -26,6 +26,9 @@ public enum NameMatch
 
     /// <summary>Matched after dropping a trailing variant suffix such as "_red01".</summary>
     Variant,
+
+    /// <summary>Not in the catalogue verbatim; named by the game's own text.</summary>
+    GameText,
 }
 
 public sealed record ResolvedName(string ClassName, string Display, NameMatch Match, WikiItem? Item);
