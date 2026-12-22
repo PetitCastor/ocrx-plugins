@@ -1,0 +1,13 @@
+{
+  "tag": "v2.12.0-signature",
+  "channel": "stable",
+  "plugins": [
+    "SignaturePlugin"
+  ],
+  "notes": "Signature 2.12.0: the overlay's shape, font, colours and opacity are separate settings, in place of the three themes. Built on Ocrx.Sdk 3.2.0, which drops the old OCRX Settings panel; settings are on the page, which needs OCRX engine v3.0.0 or later.",
+  "changes": [
+    "Added: The overlay's shape, font, colours and background opacity are now separate settings that you can combine freely.",
+    "Changed: The three overlay themes are gone. A theme you picked is carried over to the new settings; Star Citizen loses its corner accents and has slightly rounder corners.",
+    "Removed: On OCRX older than 3.0.0, Signature's settings no longer show in the OCRX Settings panel. Update OCRX to change them on Signature's page."
+  ]
+}
