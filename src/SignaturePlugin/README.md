@@ -34,7 +34,7 @@ A few things worth knowing:
 
 Seven settings: six about the overlay, one about what is read. On OCRX 3.0.0 and later, change them on the
 plugin's settings page, from its icon in the left bar of the OCRX window, where Size, Opacity and Scan area are
-sliders. On an older engine, change them from the plugin's settings in the engine. The change applies at once
+sliders. An older OCRX does not show them: update it, or edit the file by hand. The change applies at once
 while the plugin is running; otherwise it is kept and applied the next time the plugin starts.
 
 | Setting | Choices (as shown in the UI) | Default |

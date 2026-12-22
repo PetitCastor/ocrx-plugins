@@ -28,7 +28,9 @@ public sealed class AppConfigTests
 
         try
         {
-            var saves = new[] { first, second }.Select(config => Task.Run(() =>
+            // Both saves block on a barrier, so each needs a thread of its own. On the pool they queue behind
+            // the other test classes, and a busy CI runner can take longer than the timeout to start them.
+            var saves = new[] { first, second }.Select(config => Task.Factory.StartNew(() =>
             {
                 try
                 {
@@ -47,7 +49,7 @@ public sealed class AppConfigTests
                 {
                     return ex;
                 }
-            })).ToArray();
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray();
 
             var startReleased = start.SignalAndWait(TimeSpan.FromSeconds(5));
             var saveErrors = await Task.WhenAll(saves);
